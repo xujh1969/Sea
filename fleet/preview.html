@@ -1,0 +1,91 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>海岛航行 · 舰船模型预览</title>
+<script type="importmap">{"imports":{"three":"../vendor/build/three.webgpu.js"}}</script>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#14232d;color:#ede7d6;font:15px system-ui}main{height:100dvh;position:relative;display:grid;grid-template-rows:auto 1fr auto}
+header,footer{padding:18px clamp(14px,3vw,42px);background:#14232d;display:flex;align-items:center;gap:9px;flex-wrap:wrap}h1{font:25px Georgia,serif;margin:0 auto 0 0;letter-spacing:.1em}
+button{border:1px solid #60717a;border-radius:5px;background:#213541;color:#ede7d6;padding:7px 12px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#ded0ac;color:#232c33;border-color:#ded0ac}#viewport{min-height:0;overflow:hidden;touch-action:none;position:relative}canvas{display:block}#message{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#14232ddf;padding:10px 15px;border-radius:5px}#message:empty{display:none}
+footer span{margin-left:auto;color:#bfcbce;font-size:13px}
+</style>
+<main>
+<header><h1>舰船模型预览</h1><button data-ship="ivory-frigate">白帆三桅舰</button><button data-ship="black-cutter">黑帆单桅快艇</button><button data-ship="black-brig">黑帆双桅舰</button><button data-ship="black-galleon">黑帆三桅舰</button></header>
+<div id="viewport"><div id="message" role="status">正在加载船模</div></div>
+<footer><button data-pose="0" aria-pressed="true">升帆</button><button data-pose="1" aria-pressed="false">落帆</button><button data-pose="2" aria-pressed="false">收帆</button><span>拖动画面转动视角，滚轮缩放</span></footer>
+</main>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from '../vendor/examples/jsm/loaders/GLTFLoader.js';
+const panel=document.querySelector('#viewport'), message=document.querySelector('#message');
+const scene=new THREE.Scene();
+scene.background=new THREE.Color('#304654');
+scene.add(new THREE.HemisphereLight('#e4edff','#8a5c43',2.25));
+for(const [x,y,z,color,power] of [[-8,13,9,'#ffe3b8',3],[2,7,-8,'#c0d7ff',1.45]]){
+  const light=new THREE.DirectionalLight(color,power);light.position.set(x,y,z);scene.add(light);
+}
+const camera=new THREE.PerspectiveCamera(39,1,.1,260);
+const renderer=new THREE.WebGPURenderer({forceWebGL:true,antialias:true});
+renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+await renderer.init(); panel.prepend(renderer.domElement);
+const loader=new GLTFLoader(), models=new Map();
+let current,request=0,pose=0,renderTime=0,angle=-2.15,tilt=.15,zoom=1;
+const aim=new THREE.Vector3();
+let modelDistance=40;
+function frame(){
+  const r=modelDistance*zoom;camera.position.set(aim.x+Math.sin(angle)*r*Math.cos(tilt),aim.y+Math.sin(tilt)*r,aim.z+Math.cos(angle)*r*Math.cos(tilt));
+  camera.lookAt(aim);
+}
+function resize(){
+  renderer.setSize(panel.clientWidth,Math.max(1,panel.clientHeight));
+  camera.aspect=panel.clientWidth/Math.max(1,panel.clientHeight);camera.updateProjectionMatrix();frame();
+}
+new ResizeObserver(resize).observe(panel);resize();
+async function select(ship){
+  const id=++request;message.textContent='正在加载船模';
+  for(const button of document.querySelectorAll('[data-ship]'))button.setAttribute('aria-pressed',button.dataset.ship===ship);
+  try{
+    if(!models.has(ship))models.set(ship,loader.loadAsync('../assets/fleet/'+ship+'.glb'));
+    const asset=await models.get(ship);
+    if(id!==request)return;
+    if(!asset.animations.length)throw new Error('模型没有帆态动画');
+    if(current)scene.remove(current.asset.scene);
+    const mixer=new THREE.AnimationMixer(asset.scene);
+    const action=mixer.clipAction(asset.animations[0]);action.setLoop(THREE.LoopOnce,1);action.clampWhenFinished=true;
+    current={asset,mixer,action};scene.add(asset.scene);
+    const box=new THREE.Box3().setFromObject(asset.scene),size=box.getSize(new THREE.Vector3());
+    box.getCenter(aim);modelDistance=Math.max(size.y,size.z*.76)*1.72;zoom=1;frame();
+    renderTime=pose*1.5;
+    message.textContent='';document.documentElement.dataset.ship=ship;
+  }catch(error){
+    models.delete(ship);
+    if(id===request)message.textContent='加载失败，请通过 Sea 的本地服务器打开。';
+    console.error(error);
+  }
+}
+for(const button of document.querySelectorAll('[data-ship]'))button.onclick=()=>select(button.dataset.ship);
+for(const button of document.querySelectorAll('[data-pose]'))button.onclick=()=>{
+  pose=Number(button.dataset.pose);
+  for(const option of document.querySelectorAll('[data-pose]'))option.setAttribute('aria-pressed',option===button);
+};
+let drag;
+panel.onpointerdown=e=>{drag=[e.clientX,e.clientY];panel.setPointerCapture(e.pointerId)};
+panel.onpointerup=panel.onpointercancel=()=>{drag=null};
+panel.onpointermove=e=>{
+  if(!drag)return;
+  angle-=(e.clientX-drag[0])*.007;
+  tilt=THREE.MathUtils.clamp(tilt+(e.clientY-drag[1])*.006,-.23,1.23);
+  drag=[e.clientX,e.clientY];frame();
+};
+panel.addEventListener('wheel',e=>{e.preventDefault();zoom=THREE.MathUtils.clamp(zoom*Math.exp(e.deltaY*.0013),.55,2.15);frame()},{passive:false});
+renderer.setAnimationLoop(()=>{
+  if(current){
+    const target=pose*1.5;
+    renderTime+=THREE.MathUtils.clamp(target-renderTime,-.034,.034);
+    // Scrub the single GLB clip to one of the three authored poses.
+    current.action.reset().play();current.mixer.setTime(Math.min(renderTime+current.asset.animations[0].tracks[0].times[0],current.asset.animations[0].duration-.00005));
+    if(Math.abs(renderTime-target)<.0001)document.documentElement.dataset.pose=String(pose);
+  }
+  renderer.render(scene,camera);
+});
+select('ivory-frigate');
+</script></html>

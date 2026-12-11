@@ -1,0 +1,778 @@
+import * as THREE from 'three';
+import { GLTFLoader } from './vendor/examples/jsm/loaders/GLTFLoader.js';
+import { rewardDialog } from './battle-rewards.js?v=2';
+import { createBonusWeapons } from './bonus-weapons.js?v=4';
+import { markHull, restoreHull } from './hull-damage.js?v=2';
+import { createShotTrails } from './shot-trails.js?v=2';
+import { hullOverlap, ramLosses } from './fleet-contact.js';
+import { dressShipAsset, addLanterns, setLanternGlow } from './ship-dressing.js?v=1';
+
+const ships=['ivory-frigate','black-cutter','black-brig'];
+const ammunition=[
+  {name:'实心弹',field:'hull',damage:34,reach:1,spread:1,aimHeight:.92},
+  {name:'链弹',field:'rig',damage:47,reach:.82,spread:1.28,aimHeight:3.15},
+  {name:'霰弹',field:'crew',damage:55,reach:.52,spread:1.5,aimHeight:1.65}
+];
+// These are encounter tuning values in game units.
+const batteries=[
+  {range:350,train:18,power:1,shots:6,reload:4.15,radius:.087},
+  {range:250,train:15,power:.12,shots:3,reload:6.8,radius:.065},
+  {range:300,train:17,power:.17,shots:4,reload:7.4,radius:.076},
+  {range:350,train:17,power:.23,shots:5,reload:8.4,radius:.087}
+];
+const waves=[[1,2],[1,1,2],[1,2,2,3],[1,2,2,3,3]];
+const approaches=[
+  [220,68,80,31],[168,198,50,66],[-184,172,-38,62],[-206,-130,-86,-26],[145,-224,108,-65]
+];
+const shotGravity=7.4, shotSpeed=94;
+const poses=[3,1.5,0];
+const scales=[.68,.63,.65,.66];
+const widths=[2.5,1.5,2.0,2.65];
+const ends=[9,5,7,9.6];
+
+export const battleSpawn={x:15,z:19,yaw:Math.PI/2};
+export async function loadBattleFleet(){
+  const loader=new GLTFLoader();
+  return Promise.all(ships.map(name=>loader.loadAsync('./assets/fleet/'+name+'.glb')));
+}
+
+function fitShip(asset,index,root){
+  asset.scene.rotation.y=Math.PI;
+  asset.scene.scale.setScalar(scales[index]);
+  root.add(asset.scene);
+  const mixer=new THREE.AnimationMixer(asset.scene);
+  const clip=asset.animations[0],action=mixer.clipAction(clip);
+  action.setLoop(THREE.LoopOnce,1);action.clampWhenFinished=true;
+  const masts=[],mounts=[[],[]];
+  asset.scene.traverse(node=>{
+    if(node.name.startsWith('Mast_'))masts.push(node);
+    if(node.name.startsWith('Port_FX_'))mounts[0].push(node);
+    if(node.name.startsWith('Starboard_FX_'))mounts[1].push(node);
+  });
+  const guns=Array.from({length:2},()=>({settledAt:0,loaded:-1,loading:-1,readyAt:0,early:0}));
+  const ship={root,mixer,clip,action,masts,mounts,guns,hull:100,rig:100,crew:100,sailTime:1.5,sink:0,
+    index,x:0,z:0,yaw:0,dx:0,dz:0,turnRate:0,hullDamage:null,burning:0};
+  addLanterns(ship);
+  return ship;
+}
+function pose(ship,time){
+  const {clip,mixer,action}=ship;
+  action.reset().play();
+  mixer.setTime(Math.min(time+clip.tracks[0].times[0],clip.duration-.00007));
+}
+
+function rigSpeed(rig){
+  return rig<=55?.15+.30*rig/55:.74+.26*rig/100;
+}
+
+export function battleWeatherAt(elapsed){
+  const beat=elapsed%98;
+  return beat<16||beat>=82?0:beat<38||beat>=65?1:2;
+}
+
+function createEffects(scene){
+  const colors={flash:0xffc46a,spark:0xff9b44,smoke:0xb4aea6,mist:0xe4f8ff,foam:0xe8faff,wood:0xb48357,fire:0xff662e};
+  const cloud=document.createElement('canvas');cloud.width=cloud.height=96;
+  const ctx=cloud.getContext('2d');
+  for(let i=0;i<21;i++){
+    const angle=i*2.39996,r=Math.sqrt(i/21)*28,x=48+Math.cos(angle)*r,y=46+Math.sin(angle)*r,rad=11+i%4*3;
+    const gradient=ctx.createRadialGradient(x,y,0,x,y,rad);
+    gradient.addColorStop(0,'rgba(255,255,255,.38)');gradient.addColorStop(1,'rgba(255,255,255,0)');
+    ctx.fillStyle=gradient;ctx.fillRect(x-rad,y-rad,rad*2,rad*2);
+  }
+  const cloudMap=new THREE.CanvasTexture(cloud);
+  const geometry=new THREE.SphereGeometry(1,7,5);
+  const makePool=(count,smoke,glow)=>({cursor:0,slots:Array.from({length:count},()=>{
+    const base={transparent:true,depthWrite:false,fog:true};
+    const mesh=smoke?new THREE.Sprite(new THREE.SpriteMaterial({...base,map:cloudMap})):
+      new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({...base,toneMapped:!glow,
+        blending:glow?THREE.AdditiveBlending:THREE.NormalBlending}));
+    mesh.visible=false;mesh.renderOrder=smoke?5:4;scene.add(mesh);
+    return {mesh,life:0};
+  })});
+  const smokePool=makePool(60,true,false),glowPool=makePool(36,false,true),solidPool=makePool(92,false,false);
+  const slots=[...smokePool.slots,...glowPool.slots,...solidPool.slots];
+  function emit(kind,at,velocity,life,size){
+    const pool=kind==='smoke'||kind==='mist'?smokePool:kind==='flash'||kind==='spark'?glowPool:solidPool;
+    const p=pool.slots[pool.cursor++%pool.slots.length];
+    p.kind=kind;p.age=0;p.life=life;p.size=size;
+    p.velocity=velocity;
+    p.mesh.position.copy(at);p.mesh.visible=true;p.mesh.scale.setScalar(size);
+    p.mesh.material.color.setHex(colors[kind]);p.mesh.material.opacity=1;
+    if(pool===smokePool)p.mesh.material.rotation=Math.random()*Math.PI;
+    if(kind==='flash')p.mesh.material.color.multiplyScalar(3.2);
+  }
+  function burst(kind,at){
+    const water=kind==='foam';
+    for(let i=0;i<(water?17:6);i++){
+      const angle=i*Math.PI*2/7+Math.random()*.6,r=1+Math.random()*2.8;
+      const rise=water?4+Math.random()*7.5:1+Math.random()*3;
+      emit(kind,at,new THREE.Vector3(Math.cos(angle)*r,rise,Math.sin(angle)*r),
+        (water?.85:.48)+Math.random()*.78,(water?.13:.10)+Math.random()*(water?.38:.18));
+    }
+    if(water){
+      emit('foam',at,new THREE.Vector3(.13,7.7,.04),.78,.70);
+      for(let i=0;i<3;i++){
+        emit('mist',at,new THREE.Vector3((i-1)*.8,3.7+i*1.65,.2),.95+i*.14,.8-i*.13);
+      }
+    }
+  }
+  function update(dt){
+    for(const p of slots){
+      if(!p.mesh.visible)continue;
+      p.age+=dt;
+      if(p.age>=p.life){p.mesh.visible=false;continue;}
+      const u=p.age/p.life;
+      p.mesh.position.addScaledVector(p.velocity,dt);
+      if(p.kind==='foam'||p.kind==='wood')p.velocity.y-=dt*9;
+      const spread=p.kind==='smoke'?1+u*3:p.kind==='mist'?1+u*1.9:1-u*.6;
+      p.mesh.scale.set(p.size*spread,p.size*spread*(p.kind==='foam'||p.kind==='mist'?1.75:1),p.size*spread);
+      p.mesh.material.opacity=(1-u)**2*(p.kind==='smoke'?.83:p.kind==='mist'?.72:1);
+    }
+  }
+  return {emit,burst,update,clear(){for(const p of slots)p.mesh.visible=false;}};
+}
+
+export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,returnToPort,canSail,groundAt=()=>-Infinity,wood=null}){
+  assets.forEach((asset,i)=>{if(asset)dressShipAsset(asset,wood,scales[i]);});
+  const panel=document.querySelector('#battle-panel'),report=document.querySelector('#battle-report');
+  const ammoButtons=[...panel.querySelectorAll('[data-ammo]')];
+  const status=[...panel.querySelectorAll('[data-gun]')];
+  const health=document.querySelector('#fleet-health'),action=document.querySelector('#battle-action');
+  const bonusStatus=document.querySelector('#battle-bonus');
+  const bonusButton=document.querySelector('#battle-special');
+  const sailStatus=document.querySelector('#sail-status');
+  const reticle=document.querySelector('#battle-reticle');
+  panel.hidden=false;reticle.hidden=false;health.hidden=false;
+  const player=fitShip(assets[0],0,boat);
+  const enemies=[],fleet=[player],healthBars=[];
+  const fx=createEffects(scene);
+  const trails=createShotTrails(scene,camera,shotGravity);
+  const ray=new THREE.Raycaster(),ground=new THREE.Plane(new THREE.Vector3(0,1,0),-1.2);
+  const pointer=new THREE.Vector2(.16,.08),point=new THREE.Vector3(),projected=new THREE.Vector3(),mastTop=new THREE.Vector3();
+  const shells=[],scheduled=[];
+  const shotGeometry=new THREE.SphereGeometry(1,8,5);
+  const shotMaterial=new THREE.MeshBasicMaterial({color:'#3f2e27'});
+  const tracerMaterial=new THREE.MeshBasicMaterial({color:'#ffd98a',toneMapped:false});
+  const shotFrom=new THREE.Vector3(),shotTo=new THREE.Vector3(),localStart=new THREE.Vector3(),localEnd=new THREE.Vector3();
+  const hitRay=new THREE.Ray(),hitBox=new THREE.Box3(),hitPoint=new THREE.Vector3();
+  let aim=null,sail=0,ammo=0,time=0,waveAt=()=>0,log='',logUntil=0,outcome='running',tick=0,wet=0,storm=0,level=0,shake=0;
+  let pendingPrize=null,activePrize=null,bonusButtonHeld=false;
+  const counters={volleys:0,hits:0,misses:0,enemyShots:0,enemyHits:0,enemyMisses:0,earlyEnemyShots:0,nearMisses:0,rams:0,ramSinks:0};
+  const recentRams=new Map();
+  let previousHUD='';
+  const bonus=createBonusWeapons({scene,camera,boat,fx,launchGun:launchBonusGun,nearestEnemy,
+    sweep:bonusCollision,hit:bonusImpact,report:tell});
+  const openPrizes=rewardDialog(prize=>{
+    if(outcome!=='won')return;
+    pendingPrize=prize;activePrize=null;bonus.equip('');
+    stopEffects();restore(player);sail=0;returnToPort();
+    for(const ship of enemies)ship.root.visible=false;
+    outcome=level===waves.length-1?'complete':'harbor';
+  });
+  bonusButton.addEventListener('click',()=>{key('KeyX');bonusButton.blur();});
+  bonusButton.addEventListener('pointerdown',event=>{
+    if(event.button!==0||activePrize?.id!=='machinegun')return;
+    bonusButton.setPointerCapture(event.pointerId);bonusButtonHeld=true;
+  });
+  for(const event of ['pointerup','pointercancel','lostpointercapture']){
+    bonusButton.addEventListener(event,()=>{bonusButtonHeld=false;});
+  }
+  function tell(text){log=text;logUntil=time+2.6;}
+  const hitOverlay=document.querySelector('#hit-flash');
+  function hitFlash(){
+    if(hitOverlay)hitOverlay.animate([{opacity:.95},{opacity:0}],{duration:560,easing:'ease-out'});
+  }
+  function stopEffects(){
+    for(const entry of shells){trails.release(entry);entry.mesh.removeFromParent();}
+    shells.length=scheduled.length=0;fx.clear();bonus.clear();bonusButtonHeld=false;
+  }
+  function restore(ship){
+    restoreHull(ship);
+    Object.assign(ship,{hull:100,rig:100,crew:100,sailTime:ship===player?poses[0]:poses[2],sink:0,burning:0,dx:0,dz:0,
+      turnRate:0,rollRate:0,shotCount:0,nextAmmo:0,lastBreachHull:100,avoidUntil:0});
+    ship.root.visible=true;
+    for(const gun of ship.guns)Object.assign(gun,{settledAt:0,loaded:-1,loading:-1,readyAt:0,early:0});
+    for(const mast of ship.masts)mast.rotation.set(0,0,0);
+    pose(ship,ship.sailTime);
+  }
+  function buildFleet(){
+    fleet.length=1;healthBars.length=0;health.replaceChildren();
+    health.dataset.level=String(level+1);
+    for(const ship of enemies){restoreHull(ship);ship.root.removeFromParent();}
+    enemies.length=0;
+    waves[level].forEach((kind,i)=>{
+      const asset=assets[kind],root=new THREE.Group(),ship=fitShip({scene:asset.scene.clone(true),animations:asset.animations},kind,root);
+      const [x,z,rallyX,rallyZ]=approaches[i];
+      Object.assign(ship,{x,z,rallyX,rallyZ,yaw:Math.atan2(rallyX-x,rallyZ-z),id:i+1,entryDelay:i>2?(i-2)*18:0});
+      root.position.set(x,0,z);root.rotation.y=ship.yaw;
+      scene.add(root);restore(ship);enemies.push(ship);fleet.push(ship);
+    });
+    for(const ship of fleet){
+      const label=document.createElement('label'),bar=document.createElement('progress');
+      const name=['白帆三桅舰','黑帆快艇','黑帆双桅舰','黑帆三桅舰'][ship.index];
+      label.textContent=ship===player?name:name+' '+ship.id;
+      bar.max=100;bar.value=100;
+      label.append(bar);health.append(label);healthBars.push(bar);
+    }
+  }
+  function reset(){
+    if(outcome==='loading')return;
+    time=0;tick=0;sail=0;ammo=0;outcome='running';aim=null;previousHUD='';
+    Object.assign(counters,{volleys:0,hits:0,misses:0,enemyShots:0,enemyHits:0,enemyMisses:0,earlyEnemyShots:0,nearMisses:0,rams:0,ramSinks:0});
+    recentRams.clear();
+    stopEffects();restore(player);buildFleet();controls();
+    tell('第 '+(level+1)+' 关 · 黑帆舰队正在从外海驶来');
+  }
+  action.addEventListener('click',async()=>{
+    if(outcome==='won'){
+      openPrizes(level+1,level===waves.length-1);
+      return;
+    }
+    if(outcome==='harbor'){
+      if(waves[level+1].includes(3)&&!assets[3]){
+        outcome='loading';
+        try{assets[3]=await new GLTFLoader().loadAsync('./assets/fleet/black-galleon.glb');dressShipAsset(assets[3],wood,scales[3]);}
+        catch(error){outcome='harbor';tell('三桅舰资源加载失败，请重试');console.error(error);return;}
+      }
+      level++;
+    }else if(outcome==='complete')level=0;
+    else if(outcome!=='lost')return;
+    if(pendingPrize){
+      activePrize=pendingPrize;pendingPrize=null;
+      bonus.equip(activePrize.weapon?activePrize.id:'');
+    }
+    outcome='running';returnToPort();reset();
+  });
+  function controls(){
+    ammoButtons.forEach((button,i)=>button.setAttribute('aria-pressed',String(i===ammo)));
+  }
+  function adjustSpeed(target,dt,throttle,brake){
+    if(outcome!=='running')return 0;
+    const limit=8.2*rigSpeed(player.rig);
+    return THREE.MathUtils.clamp(target+(brake?-7:throttle?5.5:0)*dt,0,limit);
+  }
+  function key(code){
+    if(/^Digit[567]$/.test(code)){ammo=Number(code.at(-1))-5;controls();}
+    if(code==='Space'){readAim();fire();}
+    if(code==='KeyX'&&outcome==='running'&&activePrize?.weapon){
+      readAim();bonus.fire(bonusAim());
+    }
+  }
+  ammoButtons.forEach((button,i)=>button.addEventListener('click',()=>{
+    ammo=i;controls();button.blur();
+  }));
+  function readPointer(event){
+    pointer.set(event.clientX/innerWidth*2-1,1-event.clientY/innerHeight*2);
+    reticle.style.left=event.clientX+'px';reticle.style.top=event.clientY+'px';
+  }
+  canvas.addEventListener('pointermove',readPointer);
+  canvas.addEventListener('pointerdown',event=>{
+    if(event.button!==0)return;
+    readPointer(event);readAim();fire();
+  });
+
+  function solution(shooter,destination,ammoIndex,origin=shooter){
+    const dx=destination.x-origin.x,dz=destination.z-origin.z;
+    const distance=Math.hypot(dx,dz);
+    const ahead=dx*Math.sin(shooter.yaw)+dz*Math.cos(shooter.yaw);
+    const across=dx*Math.cos(shooter.yaw)-dz*Math.sin(shooter.yaw);
+    // With the bow along +Z, the model's port side lies along +X.
+    const side=across>=0?0:1;
+    const index=ammoIndex??(shooter.guns[side].loaded>=0?shooter.guns[side].loaded:ammo);
+    const battery=batteries[shooter.index],maxRange=battery.range*ammunition[index].reach;
+    const angle=Math.atan2(Math.abs(ahead),Math.abs(across));
+    const train=THREE.MathUtils.degToRad(battery.train),inArc=angle<=train;
+    return {side,distance,maxRange,angle,train,inArc,clear:distance>4&&distance<=maxRange&&inArc};
+  }
+  function startLoading(ship,side,index){
+    const gun=ship.guns[side];
+    if(time<gun.settledAt||gun.loading===index||gun.loaded===index)return;
+    gun.loaded=-1;
+    gun.loading=index;
+    gun.readyAt=time+.85+(1-ship.crew/100)*1.15+(ship===player?0:.45);
+    gun.early=ship!==player&&Math.random()<.36?.075+Math.random()*.09:0;
+  }
+  function finishLoading(ship){
+    for(const gun of ship.guns)if(gun.loading>=0&&time>=gun.readyAt){
+      gun.loaded=gun.loading;
+      gun.loading=-1;
+    }
+  }
+  function readAim(){
+    camera.updateMatrixWorld();
+    let target=null,score=Infinity;
+    for(const enemy of enemies){
+      if(!enemy.hull)continue;
+      projected.set(enemy.x,enemy.root.position.y+2.2,enemy.z).project(camera);
+      if(projected.z< -1||projected.z>1)continue;
+      mastTop.set(enemy.x,enemy.root.position.y+[0,9,13,18][enemy.index],enemy.z).project(camera);
+      const midY=THREE.MathUtils.clamp(pointer.y,Math.min(projected.y,mastTop.y),Math.max(projected.y,mastTop.y));
+      const near=Math.hypot((pointer.x-projected.x)*camera.aspect,pointer.y-midY);
+      if(near<.12&&near<score){target=enemy;score=near;}
+    }
+    ray.setFromCamera(pointer,camera);
+    if(!ray.ray.intersectPlane(ground,point)&&!target){aim=null;return;}
+    if(target)point.set(target.x,target.root.position.y+1.8,target.z);
+    if(!aim)aim={at:new THREE.Vector3()};
+    aim.target=target;aim.at.copy(point);Object.assign(aim,solution(player,point));
+  }
+  function volley(shooter,target,at,side,early=false){
+    const gun=shooter.guns[side],index=gun.loaded;
+    if(index<0)return false;
+    const battery=batteries[shooter.index],type=ammunition[index];
+    const mounts=shooter.mounts[side];
+    const count=Math.min(battery.shots,mounts.length);
+    const course=solution(shooter,at,index);
+    if(!count||(shooter!==player&&(course.side!==side||(!course.clear&&!early))))return false;
+    const flight=course.distance/shotSpeed;
+    const lead=target?(shooter===player?.68:.52)*(1-storm*.31):0;
+    const mark=at.clone();
+    if(target&&course.clear){
+      mark.x+=target.dx*flight*lead;mark.z+=target.dz*flight*lead;
+      mark.y=target.root.position.y+type.aimHeight;
+    }else mark.y=waveAt(mark.x,mark.z)+.10;
+    let queued=0;
+    for(let i=0;i<count;i++){
+      const node=mounts[Math.round((mounts.length-1)*i/Math.max(1,count-1))];
+      const multiplier=shooter!==player&&type.field==='rig'?2.25:1;
+      scheduled.push({born:time+queued++*.077,node,mark,type,index,side,from:shooter,target,
+        amount:type.damage*battery.power*multiplier/count});
+    }
+    gun.loaded=-1;
+    gun.settledAt=time+battery.reload+(1-shooter.crew/100)*2.5;
+    return true;
+  }
+  function fire(){
+    if(outcome!=='running')return;
+    const side=aim?.side??(player.guns[0].loaded<0?1:0);
+    const gun=player.guns[side];
+    if(gun.loaded<0){
+      tell(time<gun.settledAt?'这一舷正在冷却':'这一舷正在自动装弹');
+      return;
+    }
+    const name=ammunition[gun.loaded].name,sign=side?-1:1;
+    const at=aim?.at??new THREE.Vector3(player.x+Math.cos(player.yaw)*sign*45,0,player.z-Math.sin(player.yaw)*sign*45);
+    if(volley(player,aim?.target,at,side)){
+      counters.volleys++;
+      tell((side?'右舷':'左舷')+'齐射 · '+(aim&&!aim.inArc?'炮口已到转角上限':name));
+    }
+  }
+  function launch(entry){
+    const {from,node,side,mark,type,index,target}=entry;
+    if(!from.hull)return;
+    const origin=node.getWorldPosition(new THREE.Vector3());
+    const across=new THREE.Vector3(Math.cos(from.yaw),0,-Math.sin(from.yaw)).multiplyScalar(side?-1:1);
+    const ahead=new THREE.Vector3(Math.sin(from.yaw),0,Math.cos(from.yaw));
+    const span=Math.hypot(mark.x-origin.x,mark.z-origin.z);
+    const battery=batteries[from.index];
+    const rollRate=from.rollRate??0;
+    const relativeSpeed=target?Math.hypot(target.dx-from.dx,target.dz-from.dz):Math.hypot(from.dx,from.dz);
+    const spread=type.spread*(from===player?1:1.43)*(.48+wet*.38+storm*1.32+relativeSpeed*.048+
+      Math.abs(from.turnRate)*2.1+Math.abs(rollRate)*2.8+(1-from.crew/100)*.75);
+    const jitter=()=>Math.random()+Math.random()-1;
+    const dx=mark.x-origin.x,dz=mark.z-origin.z;
+    const train=THREE.MathUtils.degToRad(battery.train);
+    const bearing=Math.atan2(dx*ahead.x+dz*ahead.z,dx*across.x+dz*across.z);
+    // The barrel never crosses its own traverse stops, even if the ship turns during a ripple.
+    const angle=THREE.MathUtils.clamp(bearing+jitter()*spread*.041,-train,train);
+    const direction=across.clone().multiplyScalar(Math.cos(angle)).addScaledVector(ahead,Math.sin(angle));
+    const velocity=direction.clone().multiplyScalar(shotSpeed*(1+jitter()*spread*.024));
+    const flight=Math.max(.16,Math.min(span,battery.range*ammunition[index].reach)/shotSpeed);
+    velocity.y=(mark.y-origin.y)/flight+shotGravity*flight*.5
+      +jitter()*spread*.55+from.root.rotation.z*(side?-1:1)*2.4;
+    const muzzle=origin.clone().addScaledVector(direction,.27);
+    const mesh=new THREE.Mesh(shotGeometry,shotMaterial);
+    mesh.position.copy(muzzle);mesh.scale.setScalar(battery.radius);scene.add(mesh);
+    fx.emit('flash',muzzle,direction.clone().multiplyScalar(3.6),.17,.82);
+    fx.emit('spark',muzzle,direction.clone().multiplyScalar(6).add(new THREE.Vector3(0,1.1,0)),.32,.25);
+    for(let i=0;i<3;i++){
+      const puff=muzzle.clone().addScaledVector(direction,.31*i);
+      fx.emit('smoke',puff,direction.clone().multiplyScalar(1.1+i*.43)
+        .add(new THREE.Vector3(.24+storm*1.3,.28+i*.18,-.24)),1.55+i*.42,.65+i*.18);
+    }
+    const cameraRight=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,0);
+    cameraRight.y=0;cameraRight.normalize();
+    const offset=origin.clone().sub(camera.position);
+    cannonReport(offset.length(),THREE.MathUtils.clamp(offset.normalize().dot(cameraRight),-.85,.85),battery.power);
+    shells.push({mesh,velocity,from,type,origin,amount:entry.amount});
+  }
+  function intersectShip(start,end,ship,type){
+    const c=Math.cos(ship.yaw),s=Math.sin(ship.yaw);
+    const x0=start.x-ship.x,z0=start.z-ship.z,x1=end.x-ship.x,z1=end.z-ship.z;
+    const y=ship.root.position.y;
+    localStart.set(c*x0-s*z0,start.y-y,s*x0+c*z0);
+    localEnd.set(c*x1-s*z1,end.y-y,s*x1+c*z1);
+    const width=widths[ship.index],length=ends[ship.index];
+    const rig=type.field==='rig';
+    const deck=type.field==='crew';
+    // One compact collision volume per damage channel, in the target's moving frame.
+    const halfWidth=width*(rig?.86:.98),halfLength=length*(rig?.72:.94);
+    hitBox.min.set(-halfWidth,rig?1.7:deck?1.05:-.44,-halfLength);
+    hitBox.max.set(halfWidth,rig?7.2:deck?3.1:1.58,halfLength);
+    if(hitBox.containsPoint(localStart))return 0;
+    const step=localEnd.sub(localStart),lengthSq=step.lengthSq();
+    hitRay.set(localStart,step.normalize());
+    if(!hitRay.intersectBox(hitBox,hitPoint))return Infinity;
+    const u=localStart.distanceToSquared(hitPoint)/Math.max(lengthSq,.000001);
+    return u<=1?Math.sqrt(u):Infinity;
+  }
+  function nearestEnemy(position){
+    let closest=null,best=Infinity;
+    for(const ship of enemies){
+      if(!ship.hull)continue;
+      const d=position.distanceToSquared(ship.root.position);
+      if(d<best){best=d;closest=ship;}
+    }
+    return closest;
+  }
+  function bonusAim(){
+    if(aim?.target?.hull){
+      const target=aim.target,at=target.root.position.clone();
+      const distance=Math.hypot(at.x-player.x,at.z-player.z);
+      const lead=activePrize?.id==='deckgun'?(.52+distance/108)*.66:distance/158*.52;
+      return at.add(new THREE.Vector3(target.dx*lead,1.22,target.dz*lead));
+    }
+    if(!aim)return null;
+    const at=aim.at.clone();at.y=waveAt(at.x,at.z)+.16;return at;
+  }
+  function launchBonusGun(origin,at,deck,barrelLength){
+    const horizontal=new THREE.Vector3(at.x-origin.x,0,at.z-origin.z);
+    const range=deck?225:148;
+    const requested=horizontal.length();
+    if(requested<.6)horizontal.set(Math.sin(player.yaw),0,Math.cos(player.yaw));
+    const distance=THREE.MathUtils.clamp(requested,deck?6:3,range);
+    const duration=deck?.52+distance/108:Math.max(.12,distance/158);
+    const gravity=deck?21:shotGravity;
+    const velocity=horizontal.normalize().multiplyScalar(distance/duration);
+    const drift=(Math.random()-.5)*(deck?1.7:3.3);
+    velocity.x+=drift;
+    const height=requested>range?origin.y-.5:at.y;
+    velocity.y=(height-origin.y)/duration+gravity*duration*.5;
+    const direction=velocity.clone().normalize();
+    const muzzle=origin.clone().addScaledVector(direction,barrelLength+.11);
+    const initialTime=(barrelLength+.11)/velocity.length();
+    muzzle.y-=.5*gravity*initialTime*initialTime;
+    velocity.y-=gravity*initialTime;
+    const mesh=new THREE.Mesh(shotGeometry,deck?shotMaterial:tracerMaterial);
+    mesh.scale.setScalar(deck?.103:.033);mesh.position.copy(muzzle);scene.add(mesh);
+    const name=deck?'舰炮':'机枪';
+    if(deck)cannonReport(camera.position.distanceTo(origin),0,.8);
+    shells.push({mesh,velocity,gravity,from:player,type:{field:'hull',name,special:true},origin,amount:deck?27:3.1,
+      remaining:duration+.45});
+    return {direction,muzzle};
+  }
+  function bonusCollision(from,to,kind){
+    const a=from.clone(),b=to.clone();
+    if(kind==='torpedo'){a.y=waveAt(a.x,a.z)+.08;b.y=waveAt(b.x,b.z)+.08;}
+    let first=Infinity,target=null;
+    for(const ship of enemies){
+      if(!ship.hull)continue;
+      const fraction=intersectShip(a,b,ship,ammunition[0]);
+      if(fraction<first){first=fraction;target=ship;}
+    }
+    return target?{target,point:a.lerp(b,first)}:null;
+  }
+  function bonusImpact({target,point},kind,origin){
+    const torpedo=kind==='torpedo';
+    damage({origin,from:player,type:{field:'hull',name:torpedo?'鱼雷':'导弹',special:true},amount:torpedo?110:42},target,point);
+    fx.emit('fire',point,new THREE.Vector3(0,2.4,0),.8,torpedo?2.6:1.8);
+    fx.emit('smoke',point,new THREE.Vector3(.44,.75,.14),2.5,1.4);
+    if(torpedo)fx.burst('foam',point);
+  }
+  function advanceShell(shell,dt){
+    const {mesh,velocity,from,type}=shell;
+    const gravity=shell.gravity??shotGravity;
+    shotFrom.copy(mesh.position);
+    shotTo.copy(shotFrom).addScaledVector(velocity,dt);
+    shotTo.y-=gravity*dt*dt*.5;
+    velocity.y-=gravity*dt;
+    const sea=waveAt(shotTo.x,shotTo.z),land=groundAt(shotTo.x,shotTo.z);
+    const after=shotTo.y-Math.max(sea,land);
+    let first=Infinity,target=null;
+    if(after<=0){
+      const before=shotFrom.y-Math.max(waveAt(shotFrom.x,shotFrom.z),groundAt(shotFrom.x,shotFrom.z));
+      first=THREE.MathUtils.clamp(before/Math.max(.001,before-after),0,1);
+    }
+    for(const ship of fleet){
+      if(ship===from||!ship.hull)continue;
+      const u=intersectShip(shotFrom,shotTo,ship,type);
+      if(u<first){first=u;target=ship;}
+    }
+    if(first===Infinity){
+      mesh.position.copy(shotTo);
+      if(shell.remaining!==undefined){shell.remaining-=dt;if(shell.remaining<=0)return true;}
+      return false;
+    }
+    mesh.position.lerpVectors(shotFrom,shotTo,first);
+    if(target)damage(shell,target,mesh.position);
+    else{
+      fx.burst(land>sea?'wood':'foam',mesh.position);
+      counters[from===player?'misses':'enemyMisses']++;
+      if(from!==player&&land<=sea&&Math.hypot(mesh.position.x-player.x,mesh.position.z-player.z)<14)counters.nearMisses++;
+    }
+    return true;
+  }
+  function damage(shell,target,end){
+    const {from,type}=shell;
+    const amount=shell.amount*(from===player?1+(activePrize?.power??0):1)/(target===player?1+(activePrize?.guard??0):1);
+    const previous=target[type.field];
+    target[type.field]=Math.max(0,previous-amount);
+    if(amount>=5)fx.burst('wood',end);
+    else fx.emit('spark',end,new THREE.Vector3(.14,1.6,.12),.16,.13);
+    if(!type.ram){
+      if(from===player){
+        counters.hits++;
+        tell(type.field==='rig'?'链弹命中 · 帆装受损':type.field==='crew'?'甲板被压制 · 敌舰装填减慢':type.name+'命中 · 舰体受损');
+      }else{
+        counters.enemyHits++;
+        if(target===player){
+          // 我舰中弹：镜头震动 + 屏幕红晕 + 更重的木屑硝烟 + 命中提示。
+          shake=Math.min(1,shake+.34+amount*.012);
+          hitFlash();
+          fx.emit('flash',end,new THREE.Vector3(0,1.1,0),.2,.95);
+          for(let i=0;i<9;i++){
+            const angle=i*.7+Math.random()*.5,r=1.6+Math.random()*3.4;
+            fx.emit('wood',end,new THREE.Vector3(Math.cos(angle)*r,2.2+Math.random()*4.6,Math.sin(angle)*r),.7+Math.random()*.8,.14+Math.random()*.2);
+          }
+          fx.emit('smoke',end,new THREE.Vector3(.35,1.5,.2),1.7,.95);
+          fx.emit('smoke',end,new THREE.Vector3(-.3,1.9,-.25),1.5,.7);
+          cannonReport(7,0,.42);
+          tell(!target.hull?'我舰中弹 · 舰体告急':'我舰中弹 · '+(type.field==='rig'?'帆装受损':type.field==='crew'?'甲板被压制':'舰体受损'));
+        }
+      }
+    }
+    if(type.field==='rig'&&previous>55&&target.rig<=55){
+      const mast=target.masts.at(-1);
+      if(mast)mast.rotation.z=.88;
+    }
+    if(type.field==='hull'){
+      if(amount>=5||target.lastBreachHull-target.hull>=7){
+        markHull(target,end,shell.origin,Math.max(amount,6));
+        target.lastBreachHull=target.hull;
+      }
+      if(target.hull<45)target.burning=1;
+      if(!target.hull){
+        target.sink=.01;
+        fx.emit('fire',end,new THREE.Vector3(0,2,0),.86,2);
+      }
+    }
+  }
+  function blockingShip(ship,at){
+    for(const other of fleet){
+      if(other===ship||(!other.hull&&(!other.sink||other.sink>2.2)))continue;
+      const overlap=hullOverlap(at,other);
+      if(overlap>0&&overlap>=hullOverlap(ship,other)-.00001)return other;
+    }
+    return null;
+  }
+  function ram(ship,other,vx,vz){
+    if(!ship.hull||!other.hull)return;
+    const a=ship.id??0,b=other.id??0,key=Math.min(a,b)+':'+Math.max(a,b);
+    if(time<(recentRams.get(key)??-Infinity)+1.2)return;
+    const losses=ramLosses(ship,other,vx,vz);
+    if(!losses)return;
+    recentRams.set(key,time);counters.rams++;
+    const type={field:'hull',name:'撞击',ram:true};
+    const hitShip=(victim,source,amount)=>{
+      const toward=source.root.position.clone().sub(victim.root.position);toward.y=0;toward.normalize();
+      const at=new THREE.Vector3(victim.x,victim.root.position.y+.82,victim.z).addScaledVector(toward,2.1);
+      damage({from:source,origin:new THREE.Vector3(source.x,source.root.position.y,source.z),type,amount},victim,at);
+    };
+    hitShip(ship,other,losses.lossA);hitShip(other,ship,losses.lossB);
+    const spray=new THREE.Vector3((ship.x+other.x)*.5,0,(ship.z+other.z)*.5);
+    spray.y=waveAt(spray.x,spray.z)+.12;
+    fx.emit('foam',spray,new THREE.Vector3(.28,3.6,.15),.64,.44);
+    if(!ship.hull)counters.ramSinks++;
+    if(!other.hull)counters.ramSinks++;
+    if(ship===player||other===player){
+      const sunk=ship===player?other:ship;
+      tell(!sunk.hull?'撞沉敌舰':'船体相撞 · 双方受损');
+    }
+  }
+  function moveShip(ship,x,z,yaw,dt){
+    const next={x,z,yaw,index:ship.index};
+    const dx=x-ship.x,dz=z-ship.z;
+    const other=blockingShip(ship,next);
+    let fraction=1;
+    if(other){
+      const rotation={...next,x:ship.x,z:ship.z};
+      if(blockingShip(ship,rotation))next.yaw=ship.yaw;
+      let low=0,high=1;
+      for(let i=0;i<5;i++){
+        const middle=(low+high)*.5;
+        next.x=ship.x+dx*middle;next.z=ship.z+dz*middle;
+        if(blockingShip(ship,next))high=middle;
+        else low=middle;
+      }
+      fraction=low;next.x=ship.x+dx*low;next.z=ship.z+dz*low;
+      if(dt>0)ram(ship,other,dx/dt,dz/dt);
+    }
+    Object.assign(ship,next,{dx:dt>0?dx*fraction/dt:0,dz:dt>0?dz*fraction/dt:0});
+    return {x:ship.x,z:ship.z,yaw:ship.yaw,blocked:!!other};
+  }
+  function movePlayer(x,z,yaw,desiredX,desiredZ,desiredYaw,dt){
+    Object.assign(player,{x,z,yaw});
+    return moveShip(player,desiredX,desiredZ,desiredYaw,dt);
+  }
+  function updateEnemy(enemy,dt,wave,move){
+    if(!enemy.hull){
+      if(enemy.sink>0){
+        enemy.sink+=dt;
+        enemy.root.position.y=wave(enemy.x,enemy.z)-enemy.sink*.65;
+        enemy.root.rotation.z=enemy.sink*.13;
+        if(enemy.sink>7)enemy.root.visible=false;
+      }
+      return;
+    }
+    if(!move||time<enemy.entryDelay)return;
+    const dx=player.x-enemy.x,dz=player.z-enemy.z,d=Math.hypot(dx,dz);
+    const battery=batteries[enemy.index];
+    const contact=d<battery.range*.43&&d>9;
+    const rx=enemy.rallyX-enemy.x,rz=enemy.rallyZ-enemy.z;
+    const useRally=!contact&&Math.hypot(rx,rz)>13;
+    const heading=Math.atan2(useRally?rx:dx,useRally?rz:dz);
+    // Approach bow first, then turn almost square to bring the battery to bear.
+    let targetYaw=heading+(contact?(enemy.id%2?1.46:-1.46):0);
+    if(time<enemy.avoidUntil)targetYaw=enemy.avoidYaw;
+    if(!canSail(enemy.x+Math.sin(targetYaw)*12,enemy.z+Math.cos(targetYaw)*12)){
+      const bypass=targetYaw+(enemy.id%2?1.18:-1.18);
+      targetYaw=canSail(enemy.x+Math.sin(bypass)*12,enemy.z+Math.cos(bypass)*12)?bypass:targetYaw+(enemy.id%2?-1.48:1.48);
+    }
+    const turn=Math.atan2(Math.sin(targetYaw-enemy.yaw),Math.cos(targetYaw-enemy.yaw));
+    enemy.turnRate=THREE.MathUtils.clamp(turn/dt,-.42,.42);
+    const nextYaw=enemy.yaw+enemy.turnRate*dt;
+    const speed=(contact?(enemy.index===1?5.1:4.4):13.4+level*.45)*rigSpeed(enemy.rig);
+    const nx=enemy.x+Math.sin(nextYaw)*speed*dt,nz=enemy.z+Math.cos(nextYaw)*speed*dt;
+    const advancing=d>15&&canSail(nx,nz);
+    const movement=moveShip(enemy,advancing?nx:enemy.x,advancing?nz:enemy.z,nextYaw,dt);
+    if(movement.blocked&&time>=enemy.avoidUntil){
+      enemy.avoidYaw=enemy.yaw+(enemy.id%2?1.55:-1.55);enemy.avoidUntil=time+2.1;
+    }
+    enemy.root.position.set(enemy.x,wave(enemy.x,enemy.z)+.04,enemy.z);
+    const priorRoll=enemy.root.rotation.z;
+    const s=Math.sin(enemy.yaw),c=Math.cos(enemy.yaw),span=ends[enemy.index]*.72,beam=widths[enemy.index];
+    const pitch=Math.atan2(wave(enemy.x-s*span,enemy.z-c*span)-wave(enemy.x+s*span,enemy.z+c*span),span*2);
+    const roll=Math.atan2(wave(enemy.x+c*beam,enemy.z-s*beam)-wave(enemy.x-c*beam,enemy.z+s*beam),beam*2);
+    enemy.root.rotation.set(THREE.MathUtils.damp(enemy.root.rotation.x,pitch,4,dt),enemy.yaw,
+      THREE.MathUtils.damp(priorRoll,roll,4,dt),'YXZ');
+    enemy.rollRate=(enemy.root.rotation.z-priorRoll)/dt;
+    const trim=enemy.rig<=55?poses[1]:poses[2];
+    if(enemy.sailTime!==trim){
+      enemy.sailTime+=THREE.MathUtils.clamp(trim-enemy.sailTime,-dt,dt);
+      pose(enemy,enemy.sailTime);
+    }
+    finishLoading(enemy);
+    for(let side=0;side<2;side++)if(enemy.guns[side].loaded<0&&enemy.guns[side].loading<0){
+      startLoading(enemy,side,enemy.nextAmmo);
+    }
+    const side=solution(enemy,player,0).side;
+    const gun=enemy.guns[side],loaded=gun.loaded;
+    if(loaded<0)return;
+    const shot=solution(enemy,player,loaded);
+    const early=!shot.inArc&&shot.distance>18&&shot.distance<shot.maxRange
+      &&shot.angle<shot.train+Math.min(gun.early,9/shot.distance);
+    if((shot.clear||early)&&time>3+enemy.index*.7&&volley(enemy,player,player.root.position,side,early)){
+      counters.enemyShots++;
+      if(early)counters.earlyEnemyShots++;
+      enemy.shotCount++;
+      enemy.nextAmmo=player.rig>55&&(enemy.shotCount+enemy.id)%3===0?1:0;
+    }
+  }
+  function hud(){
+    const gauges=fleet.map(ship=>[ship.hull,ship.rig,ship.crew].map(Math.ceil).join('/'));
+    fleet.forEach((ship,i)=>{healthBars[i].value=ship.hull;});
+    const message={
+      won:'第 '+(level+1)+' 关胜利 · 敌舰已全歼',
+      harbor:'已回港 · 舰体、帆装和船员已恢复',
+      loading:'正在准备下一关',
+      complete:'舰队战役完成',
+      lost:'己方舰沉没'
+    };
+    const approaching=enemies.every(ship=>Math.hypot(ship.x-player.x,ship.z-player.z)>108);
+    const text=time<logUntil&&outcome==='harbor'?log:message[outcome]??(time<logUntil?log:
+      approaching?'第 '+(level+1)+' 关 · 黑帆舰队正在接近':'');
+    if(text!==previousHUD){report.textContent=text;previousHUD=text;}
+    const label={won:'查看奖品',harbor:'开始第 '+(level+2)+' 关',complete:'重玩战役',lost:'重试本关'}[outcome];
+    action.hidden=!label;
+    if(label&&action.textContent!==label)action.textContent=label;
+    const trim=['收帆','落帆','升帆'][sail];
+    if(sailStatus.textContent!==trim)sailStatus.textContent=trim;
+    player.guns.forEach((gun,i)=>{
+      const cooldown=Math.max(0,gun.settledAt-time);
+      const label=gun.loaded>=0?ammunition[gun.loaded].name+'就绪':gun.loading>=0?'装弹中 '+Math.max(0,gun.readyAt-time).toFixed(1)+' 秒':
+        cooldown>0?'冷却 '+cooldown.toFixed(1)+' 秒':'待装弹';
+      status[i].textContent=(i?'右舷 ':'左舷 ')+label;
+    });
+    reticle.dataset.ready=String(Boolean(outcome==='running'&&aim?.clear&&player.guns[aim.side].loaded>=0));
+    reticle.dataset.limited=String(Boolean(outcome==='running'&&aim&&!aim.clear&&player.guns[aim.side].loaded>=0));
+    const showingPrize=activePrize&&activePrize.id!=='none';
+    bonusStatus.hidden=!showingPrize||activePrize.weapon;
+    bonusButton.hidden=!activePrize?.weapon;
+    if(!bonusStatus.hidden&&bonusStatus.textContent!==activePrize.name)bonusStatus.textContent=activePrize.name;
+    if(!bonusButton.hidden){
+      const cooling=bonus.ready>.15;
+      const label='4 '+activePrize.name+(cooling?' · '+bonus.ready.toFixed(1)+' 秒':'');
+      if(bonusButton.textContent!==label)bonusButton.textContent=label;
+      bonusButton.dataset.cooling=String(cooling);
+    }
+    document.documentElement.dataset.battle=JSON.stringify({sail,ammo,...counters,level:level+1,player:gauges[0],enemies:gauges.slice(1),outcome,
+      loaded:player.guns.map(gun=>gun.loaded),aim:aim?.target?.id??0,clear:!!aim?.clear,
+      prize:activePrize?.id??'',nextPrize:pendingPrize?.id??'',specials:bonus.count});
+  }
+  function update({dt,x,z,yaw,wave,speed,target,throttle,brake,specialHeld=false,rain=0,roughness=0,night=0}){
+    if(dt<=0)return;
+    time+=dt;waveAt=wave;wet=rain;storm=roughness;shake=Math.max(0,shake-dt*2.4);setLanternGlow(night);
+    const turn=yaw-player.yaw,roll=boat.rotation.z;
+    Object.assign(player,{x,z,yaw,dx:Math.sin(yaw)*speed,dz:Math.cos(yaw)*speed,
+      turnRate:THREE.MathUtils.clamp(Math.atan2(Math.sin(turn),Math.cos(turn))/dt,-1,1),rollRate:(roll-(player.roll??roll))/dt,roll});
+    if(outcome==='running'){
+      finishLoading(player);
+      for(let side=0;side<2;side++)startLoading(player,side,ammo);
+    }
+    // Let the sails follow the throttle and the hull's inertia.
+    if(target<=0&&speed<=0)sail=0;
+    else if(brake||target<speed-.07)sail=1;
+    else if(throttle||target>speed+.12||sail===0)sail=2;
+    const step=THREE.MathUtils.clamp(poses[sail]-player.sailTime,-dt*1.9,dt*1.9);
+    if(step){player.sailTime+=step;pose(player,player.sailTime);}
+    if(!player.hull){player.sink+=dt;player.root.position.y-=Math.min(8,player.sink*.63);player.root.rotation.z+=player.sink*.09;}
+    for(const enemy of enemies){updateEnemy(enemy,dt,wave,outcome==='running');}
+    bonus.update(dt,wave);
+    if(outcome==='running'&&(specialHeld||bonusButtonHeld)&&activePrize?.id==='machinegun')bonus.fire(bonusAim());
+    for(let i=scheduled.length-1;i>=0;i--){
+      if(scheduled[i].born<=time){launch(scheduled[i]);scheduled.splice(i,1);}
+    }
+    for(let i=shells.length-1;i>=0;i--){
+      const shell=shells[i];
+      if(advanceShell(shell,dt)){
+        trails.release(shell);shell.mesh.removeFromParent();shells.splice(i,1);
+      }else trails.draw(shell,dt,night);
+    }
+    if(outcome==='running'){
+      if(!player.hull)outcome='lost';
+      else if(enemies.every(s=>!s.hull)){
+        outcome='won';
+        openPrizes(level+1,level===waves.length-1);
+      }
+    }
+    if(Math.floor(time*7)!==Math.floor((time-dt)*7)){
+      for(const ship of [player,...enemies]){
+        if(!ship.hull||!ship.burning)continue;
+        const at=ship.root.position.clone().add(new THREE.Vector3(Math.random()-.5,1.6,Math.random()-.5));
+        fx.emit('fire',at,new THREE.Vector3(.42,1.35,.14),.62,.48);
+        fx.emit('smoke',at,new THREE.Vector3(.55,1.12,.22),1.38,.64);
+      }
+    }
+    fx.update(dt);readAim();tick+=dt;if(tick>.11){hud();tick=0;}
+  }
+  function drawMap(ctx,px,pz){
+    ctx.fillStyle='#e18470';
+    for(const enemy of enemies)if(enemy.hull){
+      ctx.beginPath();ctx.arc(px(enemy.x),pz(enemy.z),2.7,0,Math.PI*2);ctx.fill();
+    }
+  }
+  reset();
+  return {update,key,reset,drawMap,adjustSpeed,movePlayer,get active(){return outcome==='running';},
+    get shake(){return shake;},get locked(){return outcome!=='running'&&outcome!=='lost';}};
+}

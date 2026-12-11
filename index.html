@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#10282c">
+<title>海岛航行</title>
+<link rel="icon" href="data:,">
+<link rel="preload" as="image" href="./assets/island-home.webp">
+<script>
+  // Keep older bookmarks and direct rendering checks on the game page.
+  const query=new URLSearchParams(location.search);
+  if(['battle','play','webgl','at','hour','sunrise','t','debug'].some(name=>query.has(name))){
+    location.replace('./play.html'+location.search+location.hash);
+  }
+</script>
+<style>
+  *{box-sizing:border-box}
+  html{color-scheme:dark}
+  body{margin:0;background:#10282c;color:#fff8ec;font:16px system-ui,sans-serif}
+  .home{position:relative;isolation:isolate;display:grid;align-items:center;min-height:100vh;min-height:100svh;padding:clamp(27px,8vw,122px)}
+  .home::before,.home::after{content:"";position:absolute;inset:0;z-index:-1}
+  .home::before{background:url('./assets/island-home.webp') 52% 48% / cover no-repeat}
+  .home::after{background:linear-gradient(90deg,#07191dea 0%,#081c1eb5 29%,#091d1e45 59%,transparent 85%),linear-gradient(0deg,#05171d70,transparent 36%)}
+  h1{font:500 clamp(50px,8.5vw,118px)/1.12 "Songti SC","Noto Serif CJK SC","SimSun",serif;letter-spacing:.09em;margin:0 0 clamp(26px,5vw,50px);text-shadow:0 2px 24px #091e21a6}
+  nav{display:flex;flex-wrap:wrap;gap:12px}
+  a{display:inline-flex;align-items:center;justify-content:space-between;gap:20px;padding:13px 18px;min-height:52px;border:1px solid #f5e5c49e;border-radius:5px;color:#fff8eb;background:#10292baf;text-decoration:none;font-weight:600;letter-spacing:.04em;transition:background .18s,color .18s}
+  a:first-child{background:#f1e1bf;border-color:#f1e1bf;color:#132c2b}
+  a:hover,a:focus-visible{background:#fff1d3;color:#132c2b;outline:2px solid #fff1d3;outline-offset:3px}
+  a span{font-size:19px;font-weight:400;line-height:1}
+  @media(max-width:540px){
+    .home{align-items:end;padding-bottom:clamp(45px,15vh,110px)}
+    .home::before{background-position:61% 50%}
+    .home::after{background:linear-gradient(0deg,#05181ff5 0%,#061c22b0 30%,#07192218 72%)}
+    nav{gap:8px}
+    a{min-height:47px;padding:11px 12px;gap:12px}
+  }
+  @media(prefers-reduced-motion:reduce){a{transition:none}}
+</style>
+</head>
+<body>
+<main class="home">
+  <div>
+    <h1>海岛航行</h1>
+    <nav aria-label="选择场景">
+      <a href="./play.html">环游海岛<span aria-hidden="true">→</span></a>
+      <a href="./play.html?battle=1">海岛保卫战<span aria-hidden="true">→</span></a>
+    </nav>
+  </div>
+</main>
+</body>
+</html>

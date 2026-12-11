@@ -1,0 +1,55 @@
+*{box-sizing:border-box}body{margin:0;overflow:hidden;background:#14252c;color:#edf2ee;font:14px system-ui,sans-serif}body>canvas{display:block;position:fixed;inset:0;z-index:-1}header,aside,footer,#notice{position:fixed}header{left:32px;top:25px;text-shadow:0 2px 16px #04141e}h1{font-family:Georgia,"Songti SC",serif;letter-spacing:.15em;margin:0;font-size:34px;font-weight:500}p{margin:8px 0;color:#d7e6e6;letter-spacing:.14em}aside{right:26px;top:25px;padding:12px 14px;background:#081920bf;border:1px solid #d5e5de38;border-radius:8px;width:202px}aside span{color:#a9ccc8}#local-time,#heading{display:block;margin-top:3px;color:#dae6dc;font-size:12px;font-variant-numeric:tabular-nums}#local-time:empty,#heading:empty{display:none}strong{display:block;font-size:28px;font-variant-numeric:tabular-nums;font-weight:450;margin:4px 0}small{font-size:12px}footer{left:24px;right:24px;bottom:25px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}footer>div{background:#081920cf;padding:8px 10px;border-radius:8px}kbd,button,select{display:inline-block;background:#20363d;color:#fff;border:1px solid #c6ded64d;border-radius:4px;padding:4px 7px;margin:0 3px;font:inherit}button,select{cursor:pointer}#views{display:flex;flex-wrap:wrap;gap:4px}button[aria-pressed=true]{color:#112a32;background:#b7d7cf}#notice{bottom:95px;left:50%;transform:translateX(-50%);padding:9px 15px;background:#081920bf;border-radius:6px;white-space:nowrap;pointer-events:none}#notice:empty{display:none}@media(max-width:590px){header{left:15px}aside{right:12px;width:auto}#map{display:none}footer{left:12px;right:12px;bottom:12px}#notice{bottom:126px}}
+aside{width:auto;min-width:125px}#map{position:fixed;right:26px;bottom:86px;z-index:0;background:#081920b8;border:1px solid #c6ded645;border-radius:8px}aside strong{margin-bottom:0}@media(max-width:850px){#map{bottom:130px}#notice{bottom:136px;max-width:48vw;white-space:normal;text-align:center}}
+
+.starting>header,.starting>aside,.starting>footer,.starting>#notice,.starting>canvas{visibility:hidden}
+#loading{position:fixed;inset:0;z-index:4;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 30%,#27454c,#101e27 68%);text-align:center}
+#loading[hidden]{display:none}
+#loading h2{font:500 34px Georgia,"Songti SC",serif;letter-spacing:.16em;margin:0 0 14px}
+#loading p{min-height:1.6em;letter-spacing:.08em}
+#loading progress{width:min(220px,65vw);height:6px;accent-color:#b7d7cf}
+#loading-detail{font-size:12px;min-height:2.2em;padding:0 9px;color:#c1d7d5;font-variant-numeric:tabular-nums}
+#loading-actions{display:flex;justify-content:center;align-items:center;gap:12px;min-height:32px}
+#loading-actions button,#loading-actions a{font-size:12px;color:#dff0ef}
+#loading-actions a{padding:4px 6px;text-underline-offset:3px}
+
+.scene-link{display:inline-block;padding:4px 8px;margin:0 3px;border:1px solid #d9bc795f;border-radius:4px;color:#ffe3a9;background:#3b3426;text-decoration:none}
+#battle-panel{position:fixed;z-index:2;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;gap:8px;width:max-content;max-width:calc(100% - 20px);padding:4px 6px;border:1px solid #c6ded645;border-radius:7px;background:#081920dc;color:#edf2ee;font-size:12px;font-variant-numeric:tabular-nums}
+#battle-panel[hidden],#fleet-health[hidden],#battle-settings[hidden],#map[hidden]{display:none}
+#battle-ammo{display:flex;gap:3px}
+#battle-ammo button,#battle-views button{margin:0}
+#battle-bonus:not([hidden]){border-left:1px solid #81999460;padding-left:8px;color:#f0d197;white-space:nowrap}
+#battle-special[hidden]{display:none}
+#battle-special{margin:0;white-space:nowrap;color:#ffe2a6;background:#493c26;border-color:#d8bc7a8c}
+#battle-special[data-cooling=true]{color:#e5c992a8}
+#battle-prize{width:min(365px,calc(100% - 24px));border:1px solid #b9c9bd63;border-radius:12px;padding:20px;background:#0b242deb;color:#edf2ee;text-align:center}
+#battle-prize::backdrop{background:#02141caa}
+#battle-prize h2{font:500 25px Georgia,"Songti SC",serif;margin:0 0 14px}
+#battle-prize p{letter-spacing:normal;min-height:20px;margin:12px 0}
+#battle-prize [data-prize-draw]{background:#d7ba80;color:#16252c;padding:7px 16px}
+.prize-grid{list-style:none;display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:0;margin:0}
+.prize-grid button{width:100%;margin:0;display:grid;justify-items:center;align-content:center;gap:6px;min-height:62px;padding:5px 2px;border:1px solid #afc7bb3d;border-radius:6px;background:#193640;color:#dce7e1;font-size:12px}
+.prize-grid li.selected button{color:#ffdf9d;border-color:#eac175;background:#53422e}
+.prize-grid svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+#battle-panel [data-gun]{min-width:95px;text-align:center}
+#battle-message{position:fixed;z-index:2;top:26px;left:50%;transform:translateX(-50%);text-align:center;pointer-events:none}
+#battle-report:not(:empty){padding:6px 11px;border-radius:5px;background:#081920b8;color:#edf2ee;font-size:13px}
+#battle-action:not([hidden]){display:inline-block;margin:6px 0 0;background:#d8bd80;color:#16252c;pointer-events:auto}
+#battle-action[hidden],#battle-reticle[hidden],#map-toggle[hidden],#battle-views[hidden]{display:none}
+#battle-mode footer{display:none}
+#battle-views{position:fixed;left:32px;top:108px;z-index:2;display:flex;gap:3px;font-size:12px}
+#battle-settings{position:fixed;left:32px;top:142px;z-index:2;width:max-content;max-width:calc(100% - 28px);border-radius:5px;background:#081920de}
+#battle-settings summary{cursor:pointer;padding:5px 9px;font-size:12px;width:max-content}
+#battle-settings #views{padding:0 6px 6px}
+#fleet-health{min-width:119px;margin-top:7px;display:grid;gap:3px}
+#fleet-health::before{content:'关卡 ' attr(data-level);color:#ddcb9f;font-size:11px}
+#fleet-health label{display:grid;gap:1px;font-size:11px;color:#e5e8e4}
+#fleet-health progress{width:100%;height:5px;accent-color:#c57262}
+#fleet-health label:first-of-type progress{accent-color:#b8d9c7}
+#map-toggle:not([hidden]){display:inline-block;position:fixed;z-index:2;right:20px;bottom:17px;font-size:12px;background:#081920de}
+#battle-mode #map{bottom:54px;right:23px;z-index:1}
+#battle-reticle{position:fixed;z-index:1;left:58%;top:46%;width:21px;height:21px;transform:translate(-50%,-50%);border:1px solid #ffe2beae;border-radius:50%;box-shadow:0 0 5px #122b33;pointer-events:none}
+#battle-reticle[data-ready=true]{border-color:#b4ffd4;box-shadow:0 0 6px #9defbf}
+#battle-reticle[data-limited=true]{border-color:#ffbe74}
+#hit-flash{position:fixed;inset:0;z-index:1;opacity:0;pointer-events:none;background:radial-gradient(ellipse at center,rgba(255,70,30,0) 38%,rgba(205,30,12,.34) 74%,rgba(150,14,6,.66) 100%)}
+.starting>#battle-panel,.starting>#battle-reticle,.starting>#battle-views,.starting>#battle-settings,.starting>#map-toggle,.starting>#battle-message{visibility:hidden}
+@media(max-width:590px){#battle-settings,#battle-views{left:15px}#battle-mode #map:not([hidden]){display:block}#map-toggle:not([hidden]){bottom:60px;right:9px}#battle-mode #map{bottom:94px;right:12px}#battle-panel{gap:4px;flex-wrap:wrap;justify-content:center}#battle-panel [data-gun]{min-width:0;white-space:nowrap}#battle-message{top:173px}}
