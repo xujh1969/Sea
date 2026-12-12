@@ -15,7 +15,7 @@ export function createBonusWeapons({scene,camera,boat,fx,launchGun,nearestEnemy,
   const flameInner=new THREE.ConeGeometry(.082,.46,8);
   const amber=new THREE.MeshBasicMaterial({color:new THREE.Color(2.2,.58,.08),toneMapped:false});
   const hot=new THREE.MeshBasicMaterial({color:new THREE.Color(3.2,1.38,.48),toneMapped:false});
-  const heading=new THREE.Vector3(),nozzle=new THREE.Vector3();
+  const heading=new THREE.Vector3(),nozzle=new THREE.Vector3(),aimOrigin=new THREE.Vector3();
   const wakeMaterial=new THREE.MeshBasicMaterial({color:'#e1fafc',transparent:true,vertexColors:true,
     depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1});
   const weaponGroup=new THREE.Group();
@@ -167,9 +167,23 @@ export function createBonusWeapons({scene,camera,boat,fx,launchGun,nearestEnemy,
       return {target:shot.target,point:p.clone()};
     }
   }
-  function update(dt,wave){
+  function update(dt,wave,trackAt){
     clock+=dt;
     ready=Math.max(0,ready-dt);
+    if(trackAt&&(id==='machinegun'||id==='deckgun')){
+      // 炮塔持续跟随瞄准点：360° 回转、不设限位，开火前就已对准目标方向。
+      const rate=(id==='deckgun'?2.2:5.2)*dt;
+      for(const {mount,pivot} of mounts){
+        const origin=pivot.getWorldPosition(aimOrigin);
+        const dx=trackAt.x-origin.x,dz=trackAt.z-origin.z,flat=Math.hypot(dx,dz);
+        if(flat<1)continue;
+        const wantYaw=Math.atan2(dx,dz)-boat.rotation.y;
+        const turn=Math.atan2(Math.sin(wantYaw-mount.rotation.y),Math.cos(wantYaw-mount.rotation.y));
+        mount.rotation.y+=THREE.MathUtils.clamp(turn,-rate,rate);
+        const wantPitch=-Math.atan2(trackAt.y-origin.y,flat);
+        pivot.rotation.x+=THREE.MathUtils.clamp(wantPitch-pivot.rotation.x,-rate,rate);
+      }
+    }
     for(let i=lingeringSmoke.length-1;i>=0;i--){
       if(lingeringSmoke[i].update(clock,camera))continue;
       lingeringSmoke[i].dispose();lingeringSmoke.splice(i,1);

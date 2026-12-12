@@ -5,7 +5,7 @@ import { createBonusWeapons } from './bonus-weapons.js?v=4';
 import { markHull, restoreHull } from './hull-damage.js?v=2';
 import { createShotTrails } from './shot-trails.js?v=2';
 import { hullOverlap, ramLosses } from './fleet-contact.js';
-import { dressShipAsset, addLanterns, setLanternGlow } from './ship-dressing.js?v=1';
+import { dressShipAsset, addLanterns, setLanternGlow } from './ship-dressing.js?v=2';
 
 const ships=['ivory-frigate','black-cutter','black-brig'];
 const ammunition=[
@@ -24,7 +24,8 @@ const waves=[[1,2],[1,1,2],[1,2,2,3],[1,2,2,3,3]];
 const approaches=[
   [220,68,80,31],[168,198,50,66],[-184,172,-38,62],[-206,-130,-86,-26],[145,-224,108,-65]
 ];
-const shotGravity=7.4, shotSpeed=94;
+// 黑火药舷炮：初速放慢、重力加大，弹道才有明显的抛物线（300 米外弹道顶点约 25 米）。
+const shotGravity=11.5, shotSpeed=72;
 const poses=[3,1.5,0];
 const scales=[.68,.63,.65,.66];
 const widths=[2.5,1.5,2.0,2.65];
@@ -52,7 +53,7 @@ function fitShip(asset,index,root){
   const guns=Array.from({length:2},()=>({settledAt:0,loaded:-1,loading:-1,readyAt:0,early:0}));
   const ship={root,mixer,clip,action,masts,mounts,guns,hull:100,rig:100,crew:100,sailTime:1.5,sink:0,
     index,x:0,z:0,yaw:0,dx:0,dz:0,turnRate:0,hullDamage:null,burning:0};
-  addLanterns(ship);
+  addLanterns(ship,asset.scene);
   return ship;
 }
 function pose(ship,time){
@@ -326,7 +327,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     const course=solution(shooter,at,index);
     if(!count||(shooter!==player&&(course.side!==side||(!course.clear&&!early))))return false;
     const flight=course.distance/shotSpeed;
-    const lead=target?(shooter===player?.68:.52)*(1-storm*.31):0;
+    const lead=target?(shooter===player?.76:.58)*(1-storm*.31):0;
     const mark=at.clone();
     if(target&&course.clear){
       mark.x+=target.dx*flight*lead;mark.z+=target.dz*flight*lead;
@@ -427,13 +428,21 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     return closest;
   }
   function bonusAim(){
-    if(aim?.target?.hull){
-      const target=aim.target,at=target.root.position.clone();
+    // 现代舰炮初速高、弹道平直；机枪更平。提前量按各自的飞行时间算。
+    const deck=activePrize?.id==='deckgun';
+    const leadFor=distance=>deck?.18+distance/190:Math.max(.12,distance/158)*.85;
+    const lock=target=>{
+      const at=target.root.position.clone();
       const distance=Math.hypot(at.x-player.x,at.z-player.z);
-      const lead=activePrize?.id==='deckgun'?(.52+distance/108)*.66:distance/158*.52;
-      return at.add(new THREE.Vector3(target.dx*lead,1.22,target.dz*lead));
+      return at.add(new THREE.Vector3(target.dx*leadFor(distance),1.22,target.dz*leadFor(distance)));
+    };
+    if(aim?.target?.hull)return lock(aim.target);
+    if(!aim){
+      // 准星指向天空或没有有效落点时，自动锁定射程内最近的敌舰（不限方向）。
+      const enemy=nearestEnemy(player.root.position);
+      if(enemy?.hull&&Math.hypot(enemy.x-player.x,enemy.z-player.z)<(deck?225:148))return lock(enemy);
+      return null;
     }
-    if(!aim)return null;
     const at=aim.at.clone();at.y=waveAt(at.x,at.z)+.16;return at;
   }
   function launchBonusGun(origin,at,deck,barrelLength){
@@ -442,7 +451,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     const requested=horizontal.length();
     if(requested<.6)horizontal.set(Math.sin(player.yaw),0,Math.cos(player.yaw));
     const distance=THREE.MathUtils.clamp(requested,deck?6:3,range);
-    const duration=deck?.52+distance/108:Math.max(.12,distance/158);
+    const duration=deck?.18+distance/190:Math.max(.12,distance/158);
     const gravity=deck?21:shotGravity;
     const velocity=horizontal.normalize().multiplyScalar(distance/duration);
     const drift=(Math.random()-.5)*(deck?1.7:3.3);
@@ -712,7 +721,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     if(!bonusStatus.hidden&&bonusStatus.textContent!==activePrize.name)bonusStatus.textContent=activePrize.name;
     if(!bonusButton.hidden){
       const cooling=bonus.ready>.15;
-      const label='4 '+activePrize.name+(cooling?' · '+bonus.ready.toFixed(1)+' 秒':'');
+      const label='X '+activePrize.name+(cooling?' · '+bonus.ready.toFixed(1)+' 秒':'');
       if(bonusButton.textContent!==label)bonusButton.textContent=label;
       bonusButton.dataset.cooling=String(cooling);
     }
@@ -738,7 +747,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     if(step){player.sailTime+=step;pose(player,player.sailTime);}
     if(!player.hull){player.sink+=dt;player.root.position.y-=Math.min(8,player.sink*.63);player.root.rotation.z+=player.sink*.09;}
     for(const enemy of enemies){updateEnemy(enemy,dt,wave,outcome==='running');}
-    bonus.update(dt,wave);
+    bonus.update(dt,wave,bonusAim());
     if(outcome==='running'&&(specialHeld||bonusButtonHeld)&&activePrize?.id==='machinegun')bonus.fire(bonusAim());
     for(let i=scheduled.length-1;i>=0;i--){
       if(scheduled[i].born<=time){launch(scheduled[i]);scheduled.splice(i,1);}
@@ -771,6 +780,12 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     for(const enemy of enemies)if(enemy.hull){
       ctx.beginPath();ctx.arc(px(enemy.x),pz(enemy.z),2.7,0,Math.PI*2);ctx.fill();
     }
+  }
+  // 调试：?prize=deckgun|machinegun|torpedo|missile 开局直接装备一件奖励武器。
+  const prizeParam=new URLSearchParams(location.search).get('prize');
+  if(['deckgun','machinegun','torpedo','missile'].includes(prizeParam)){
+    const name={deckgun:'舰炮',machinegun:'机枪',torpedo:'鱼雷',missile:'导弹'}[prizeParam];
+    activePrize={id:prizeParam,weapon:true,name};bonus.equip(prizeParam);
   }
   reset();
   return {update,key,reset,drawMap,adjustSpeed,movePlayer,get active(){return outcome==='running';},

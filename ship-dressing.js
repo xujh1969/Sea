@@ -1,11 +1,11 @@
 // 舰船外观升级：木纹/帆布材质（舰队模型没有 UV，改用模型空间三向投影，纹理不会随船移动而滑动）与夜间舰灯。
 import * as THREE from 'three';
-import { abs, float, mix, normalLocal, normalize, positionLocal, sin, smoothstep, texture, transformNormalToView, uniform, vec3 } from 'three/tsl';
+import { abs, mix, normalLocal, normalize, positionLocal, sin, smoothstep, texture, transformNormalToView, uniform, vec3 } from 'three/tsl';
 import { surfaceNoise } from './surface-noise.js';
 
 const WOOD=/plank|timber|varnish|bulwark|spar/i;
 const SAIL=/linen|canvas|sail/i;
-// 夜间舰灯对船体的暖色补光（0=白天，1=深夜）。
+// 夜间舰灯亮度（0=白天，1=深夜），带烛火般的轻微闪烁。
 const lanternLevel=uniform(0);
 
 // 模型空间三向投影：返回投影坐标 p 与混合权重 w。
@@ -39,7 +39,56 @@ function weave(){
   return weaveMap;
 }
 
-function buildMaterial(src,wood,repeat){
+// 模型自身的包围盒（各节点都没有变换，直接并几何包围盒即可）。
+function bounds(object){
+  const box=new THREE.Box3();
+  object.traverse(node=>{
+    if(!node.isMesh)return;
+    if(!node.geometry.boundingBox)node.geometry.computeBoundingBox();
+    box.union(node.geometry.boundingBox);
+  });
+  return box;
+}
+// 船头一侧（z 小于 zLimit）的最高点：船头甲板比船尾低，灯要挂在船头舷墙之上才看得见。
+function topAt(object,zLimit){
+  let top=-Infinity;
+  object.traverse(node=>{
+    if(!node.isMesh)return;
+    const position=node.geometry.attributes.position;
+    for(let i=0;i<position.count;i++)if(position.getZ(i)<zLimit)top=Math.max(top,position.getY(i));
+  });
+  return top;
+}
+// 模型空间里的灯位：艉灯、艏灯、主桅顶灯。模型 +Z 是船尾（游戏里整船绕 Y 轴转了 180°）。
+function lanternSpots(scene){
+  let hull=null,tallest=null;
+  scene.traverse(node=>{if(!hull&&node.name.startsWith('Hull_planking'))hull=node;});
+  const hullBox=hull?bounds(hull):bounds(scene);
+  const bowTop=hull?topAt(hull,hullBox.min.z+2.4):hullBox.max.y;
+  const spots=[
+    new THREE.Vector3(0,hullBox.max.y+.55,hullBox.max.z-.55),
+    new THREE.Vector3(0,bowTop+.42,hullBox.min.z+1.3)
+  ];
+  scene.traverse(node=>{
+    if(!node.name.startsWith('Mast_'))return;
+    const box=bounds(node);
+    if(!tallest||box.max.y>tallest.max.y)tallest=box;
+  });
+  if(tallest)spots.push(new THREE.Vector3((tallest.min.x+tallest.max.x)/2,tallest.max.y+.3,(tallest.min.z+tallest.max.z)/2));
+  return spots;
+}
+// 每盏灯对船体做平方反比衰减的暖光：灯附近亮、远处暗，不再整船均匀提亮。
+function lightPools(spots){
+  let sum=null;
+  for(const at of spots){
+    const d=positionLocal.sub(vec3(at.x,at.y,at.z));
+    const falloff=d.dot(d).mul(.011).add(1).pow(-1);
+    sum=sum?sum.add(falloff):falloff;
+  }
+  return sum;
+}
+
+function buildMaterial(src,wood,repeat,pools){
   const name=src.name||'';
   const woodLike=WOOD.test(name),sailLike=SAIL.test(name);
   if(!woodLike&&!sailLike)return src;
@@ -48,8 +97,7 @@ function buildMaterial(src,wood,repeat){
   material.color.copy(src.color);
   if(src.envNode)material.envNode=src.envNode;
   const base=vec3(src.color.r,src.color.g,src.color.b);
-  // 舰灯亮起时船体自上而下带一层暖光，夜里也能看清船身。
-  material.emissiveNode=base.mul(lanternLevel).mul(positionLocal.y.mul(.055).add(.55)).mul(.2);
+  material.emissiveNode=base.mul(vec3(1,.72,.42)).mul(lanternLevel).mul(pools).mul(.62);
   if(woodLike){
     // 木纹：保留模型原有的配色层次，只按木纹明暗调制，并带出法线起伏与粗糙度变化。
     const {p,n,w}=axes(repeat,vec3(.137,.071,.211));
@@ -66,29 +114,34 @@ function buildMaterial(src,wood,repeat){
     const cloth=blend(weave(),p,w).r;
     const seam=smoothstep(.0,.085,abs(sin(positionLocal.y.mul(1.85))));
     const stain=surfaceNoise(positionLocal.mul(.42)).mul(.055).add(1);
-    material.colorNode=base.mul(cloth.mul(.6).add(.69)).mul(mix(float(.76),float(1),seam)).mul(stain);
-    material.roughnessNode=float(.95);
+    material.colorNode=base.mul(cloth.mul(.6).add(.69)).mul(seam.mul(.24).add(.76)).mul(stain);
+    material.roughnessNode=cloth.mul(.1).add(.88);
   }
   return material;
 }
 
+const spotCache=new WeakMap();
 // 一次性升级整艘船的材质；同一材质只建一份，克隆出的敌舰共享。
 export function dressShipAsset(asset,wood,worldScale){
   if(!asset||!wood)return;
-  const repeat=worldScale/2.6;
+  const spots=lanternSpots(asset.scene);
+  spotCache.set(asset.scene,spots);
+  const pools=lightPools(spots),repeat=worldScale/2.6;
   const cache=new Map();
   asset.scene.traverse(node=>{
     if(!node.isMesh)return;
     const src=node.material;
     if(!src||!src.isMeshStandardMaterial)return;
-    if(!cache.has(src.uuid))cache.set(src.uuid,buildMaterial(src,wood,repeat));
+    if(!cache.has(src.uuid))cache.set(src.uuid,buildMaterial(src,wood,repeat,pools));
     node.material=cache.get(src.uuid);
   });
 }
 
 // —— 舰灯 ——
 const lanternCore=new THREE.MeshBasicMaterial({color:0x000000,toneMapped:false,fog:false});
-const lanternGeometry=new THREE.SphereGeometry(.17,10,8);
+const lanternShade=new THREE.MeshStandardMaterial({color:'#231c14',roughness:.55,metalness:.5});
+const lanternGeometry=new THREE.SphereGeometry(.2,10,8);
+const shadeGeometry=new THREE.ConeGeometry(.27,.2,8);
 const lanternGroups=[];
 let haloMaterial=null;
 function halo(){
@@ -102,47 +155,32 @@ function halo(){
     blending:THREE.AdditiveBlending,depthWrite:false,toneMapped:false,fog:false});
   return haloMaterial;
 }
-function localBox(object,root){
-  const inverse=new THREE.Matrix4().copy(root.matrixWorld).invert();
-  const box=new THREE.Box3(),temp=new THREE.Box3();
-  object.traverse(node=>{
-    if(!node.isMesh)return;
-    if(!node.geometry.boundingBox)node.geometry.computeBoundingBox();
-    box.union(temp.copy(node.geometry.boundingBox).applyMatrix4(node.matrixWorld).applyMatrix4(inverse));
-  });
-  return box;
-}
-// 艉灯、艏灯、主桅顶灯各一盏。
-export function addLanterns(ship){
-  const root=ship.root;
-  root.updateMatrixWorld(true);
-  let hull=null,tallest=null;
-  root.traverse(node=>{if(!hull&&node.name.startsWith('Hull_planking'))hull=node;});
-  const hullBox=hull?localBox(hull,root):localBox(root,root);
-  const spots=[
-    new THREE.Vector3(0,hullBox.max.y+.5,hullBox.min.z+.5),
-    new THREE.Vector3(0,hullBox.min.y+(hullBox.max.y-hullBox.min.y)*.62+.35,hullBox.max.z-1.1)
-  ];
-  for(const mast of ship.masts){
-    const box=localBox(mast,root);
-    if(!tallest||box.max.y>tallest.max.y)tallest=box;
-  }
-  if(tallest)spots.push(new THREE.Vector3((tallest.min.x+tallest.max.x)/2,tallest.max.y+.28,(tallest.min.z+tallest.max.z)/2));
+// 每盏灯 = 发光灯芯 + 灯罩 + 小光晕。
+export function addLanterns(ship,scene){
+  const root=ship.root,spots=spotCache.get(scene)??lanternSpots(scene),scale=scene.scale.x;
   const group=new THREE.Group();
   group.name='Ship_lanterns';group.visible=false;
   for(const at of spots){
-    const core=new THREE.Mesh(lanternGeometry,lanternCore),glow=new THREE.Sprite(halo());
-    core.position.copy(at);glow.position.copy(at);glow.scale.setScalar(2.3);
-    group.add(core,glow);
+    // 模型空间 → 根空间：整船绕 Y 轴转了 180°，再乘缩放。
+    const place=new THREE.Vector3(-at.x*scale,at.y*scale,-at.z*scale);
+    const core=new THREE.Mesh(lanternGeometry,lanternCore),shade=new THREE.Mesh(shadeGeometry,lanternShade),glow=new THREE.Sprite(halo());
+    core.position.copy(place);shade.position.copy(place).y+=.24;glow.position.copy(place);glow.scale.setScalar(1.5);
+    group.add(core,shade,glow);
   }
   root.add(group);lanternGroups.push(group);
   ship.lanterns=group;
 }
 export function setLanternGlow(night){
   const level=THREE.MathUtils.smoothstep(night,.22,.72);
-  lanternLevel.value=level;
-  lanternCore.color.setRGB(3.4*level,2.15*level,.98*level);
-  halo().color.setRGB(1.0*level,.6*level,.22*level);
+  const t=performance.now()/1000;
+  const glow=level*(.88+.12*Math.sin(t*13.7)*Math.sin(t*7.3+1.7));
+  lanternLevel.value=glow;
+  lanternCore.color.setRGB(3.4*glow,2.15*glow,.98*glow);
+  halo().color.setRGB(.9*glow,.52*glow,.18*glow);
   const visible=level>.01;
-  for(const group of lanternGroups)group.visible=visible;
+  for(let i=lanternGroups.length-1;i>=0;i--){
+    const group=lanternGroups[i];
+    if(!group.parent){lanternGroups.splice(i,1);continue;}
+    group.visible=visible;
+  }
 }
