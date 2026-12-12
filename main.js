@@ -15,10 +15,10 @@ import { createBowWater } from './bow.js';
 import { createCoastalSpray,createRainRipples } from './surf.js?v=53-shrubs';
 import { createSeaLife, waterLifeLayer } from './life.js';
 import { createMarineAudio } from './audio.js?v=14-cannon';
-import { contactsOuterIsland, createOuterDepth, createOuterIslands, islandLanternSite, islandOutline, outerIslands } from './islands.js?v=56-strata';
+import { contactsOuterIsland, createOuterDepth, createOuterIslands, islandLanternSite, islandOutline, outerElevationAt, outerIslands } from './islands.js?v=56-strata';
 import { createReefSplats } from './reef-splats.js?v=54-splats';
 import { createPost } from './post.js?v=5-cinematic';
-import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=36';
+import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=38';
 const $=s=>document.querySelector(s);
 const notice=$('#notice'), loading=$('#loading');
 const loadingStep=$('#loading-step'), loadingProgress=$('#loading-progress');
@@ -234,10 +234,13 @@ async function start(){
   const boat=new THREE.Group();
   if(!inBattle)boat.add(model);
   boat.rotation.order='YXZ';scene.add(boat);
+  // 主岛与外围四岛合并后的地形高度（海上是负的深水值）。
+  const terrainAt=(x,z)=>Math.max(Math.abs(x)<108&&z>-123&&z<42?elevationAt(x,z):-Infinity,outerElevationAt(x,z));
   const battle=inBattle?createBattle(scene,camera,boat,boatAsset,renderer.domElement,{
     cannonReport:sound.cannonReport,returnToPort,wood,
     canSail:(x,z)=>elevationAt(x,z)<-1.1&&!contactsOuterIsland(x,z),
-    groundAt:(x,z)=>Math.abs(x)<108&&z>-123&&z<42?elevationAt(x,z):-Infinity
+    // 主岛和外围岛的地形高度都算进去：炮弹会在岛上炸开，特写镜头也不会钻进山体。
+    groundAt:(x,z)=>terrainAt(x,z)
   }):null;
   const offset=new THREE.Vector3(), aim=new THREE.Vector3(), look=new THREE.Vector3(), sunScreen=new THREE.Vector3();
   const keys=new Set(), map=$('#map').getContext('2d');
@@ -518,7 +521,9 @@ async function start(){
     const cinema=battle?.cinema;
     if(cinema){
       offset.set(cinema.x+Math.sin(cinema.angle)*cinema.radius,cinema.y+cinema.height,cinema.z+Math.cos(cinema.angle)*cinema.radius);
-      offset.y=Math.max(offset.y,wave(offset.x,offset.z)+.53);
+      // 机位始终高于浪面，陆地上再抬高到树冠以上，避免镜头入水或穿进山体、树林。
+      const terrain=terrainAt(offset.x,offset.z);
+      offset.y=Math.max(offset.y,wave(offset.x,offset.z)+1.4,terrain+(terrain>-.5?11:2.6));
       aim.set(cinema.x,cinema.y+cinema.look,cinema.z);
     }
     const dockView=!battle&&view===0&&stage===0?1-THREE.MathUtils.smoothstep(Math.hypot(x-15,z-15),1,14):0;
@@ -526,6 +531,12 @@ async function start(){
     // 特写期间镜头按真实时间飞过去（世界此时是定住的），其余时候跟随游戏时间。
     const ease=resetCamera?1:1-Math.exp(-(cinema?realDt*3.2:dt*(view===0?4.5:view===1?3.8:9)));
     camera.position.lerp(offset,ease);look.lerp(aim,ease);camera.lookAt(look); resetCamera=false;
+    if(cinema){
+      // 飞向特写机位的途中也逐帧兜底：镜头任何时刻都在水面以上、地面以上。
+      const ground=terrainAt(camera.position.x,camera.position.z);
+      camera.position.y=Math.max(camera.position.y,wave(camera.position.x,camera.position.z)+1.2,ground+(ground>-.5?11:2.6));
+      if(params.has('debug'))document.documentElement.dataset.seaCinema=[cinema.angle-cinema.base,cinema.radius,cinema.height,camera.position.y,ground].map(v=>v.toFixed(2)).join(',');
+    }else if(document.documentElement.dataset.seaCinema)delete document.documentElement.dataset.seaCinema;
     // 我舰中弹时的镜头震动（由海战模块给出强度）。
     const shake=battle?.shake??0;
     if(shake>.003){

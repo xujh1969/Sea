@@ -28,9 +28,24 @@ const approaches=[
 // 黑火药舷炮：初速放慢、重力加大，弹道才有明显的抛物线（300 米外弹道顶点约 25 米）。
 const shotGravity=11.5, shotSpeed=72;
 const poses=[3,1.5,0];
+// 实测的船体宽度比例：从船中到船头/船尾每 10% 一个点（四艘船的轮廓几乎一致），略微放宽，
+// 免得船头船尾的棱角漏在碰撞体外面。
+const taperStern=[1.04,1.02,1,.99,.98,.96,.93,.89,.82,.70,.62];
+const taperBow=[1.04,1.02,1,.98,.96,.93,.89,.84,.74,.58,.36];
+function hullTaper(u){
+  const a=Math.abs(u)*10,i=Math.min(9,Math.floor(a)),f=a-i,table=u>0?taperBow:taperStern;
+  return table[i]+(table[i+1]-table[i])*f;
+}
 const scales=[.68,.63,.65,.66];
 const widths=[2.5,1.5,2.0,2.65];
 const ends=[9,5,7,9.6];
+// 碰撞体按模型的实际轮廓来（模型尺寸 × 缩放）：半宽、舷墙顶高、半长、主桅顶高。
+const hulls=[
+  {width:2.24,top:2.6,length:9.38,mast:12.9},
+  {width:1.04,top:1.15,length:4.03,mast:6.4},
+  {width:1.72,top:1.85,length:6.72,mast:10.3},
+  {width:2.55,top:3.5,length:10.08,mast:14.5}
+];
 
 export const battleSpawn={x:15,z:19,yaw:Math.PI/2};
 // 调试：?level=5 直接从第 5 关开始（缺的舰船模型会一并加载）。
@@ -167,8 +182,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
   const shotGeometry=new THREE.SphereGeometry(1,8,5);
   const shotMaterial=new THREE.MeshBasicMaterial({color:'#3f2e27'});
   const tracerMaterial=new THREE.MeshBasicMaterial({color:'#ffd98a',toneMapped:false});
-  const shotFrom=new THREE.Vector3(),shotTo=new THREE.Vector3(),localStart=new THREE.Vector3(),localEnd=new THREE.Vector3();
-  const hitRay=new THREE.Ray(),hitBox=new THREE.Box3(),hitPoint=new THREE.Vector3();
+  const shotFrom=new THREE.Vector3(),shotTo=new THREE.Vector3(),localStart=new THREE.Vector3(),localEnd=new THREE.Vector3(),sample=new THREE.Vector3();
   let aim=null,sail=0,ammo=0,time=0,waveAt=()=>0,log='',logUntil=0,outcome='running',tick=0,wet=0,storm=0,level=0,shake=0;
   let pendingPrize=null,activePrize=null,bonusButtonHeld=false;
   const counters={volleys:0,hits:0,misses:0,enemyShots:0,enemyHits:0,enemyMisses:0,earlyEnemyShots:0,nearMisses:0,rams:0,ramSinks:0};
@@ -324,11 +338,25 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     for(const pivot of Object.values(broken.pivots))pivot.removeFromParent();
     ship.broken=null;ship.root.rotation.z=0;
   }
+  // 特写机位：在我舰这一侧偏开约 65°、离敌舰 30 米；机位不能落在岛体里、不能离我舰太近，
+  // 视线中段也不能被山体挡住。运镜只在机位左右各 20° 以内慢慢扫，不会绕到水下或穿进船体。
+  function pickCameraAngle(ship){
+    const toward=Math.atan2(player.x-ship.x,player.z-ship.z);
+    for(const offset of [1.15,-1.15,.6,-.6,1.7,-1.7,Math.PI]){
+      const angle=toward+offset;
+      const x=ship.x+Math.sin(angle)*30,z=ship.z+Math.cos(angle)*30;
+      if(groundAt(x,z)>1.2)continue;
+      if(groundAt(ship.x+Math.sin(angle)*15,ship.z+Math.cos(angle)*15)>3)continue;
+      if(Math.hypot(x-player.x,z-player.z)<26)continue;
+      return angle;
+    }
+    return toward+Math.PI;
+  }
   function startFinale(ship,at){
     if(finale)return;
     outcome='finale';preloadGalleon();
-    const toward=Math.atan2(player.x-ship.x,player.z-ship.z);
-    Object.assign(cinema,{x:ship.x,y:waveAt(ship.x,ship.z),z:ship.z,angle:toward+.9,radius:34,height:7.5,look:3.2});
+    Object.assign(cinema,{x:ship.x,y:waveAt(ship.x,ship.z),z:ship.z,base:pickCameraAngle(ship),angle:0,radius:34,height:7.5,look:3.2});
+    cinema.angle=cinema.base-.22;
     cinemaOn=true;
     finale={ship,t:0,since:0,bursts:0,parts:null};
     explode(at,1);
@@ -346,10 +374,10 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     const f=finale,ship=f.ship;
     f.t+=realDt;
     cinema.y=waveAt(ship.x,ship.z);
-    cinema.angle+=realDt*.17;
-    cinema.radius=THREE.MathUtils.lerp(cinema.radius,24,1-Math.exp(-realDt*.42));
-    cinema.height=THREE.MathUtils.lerp(cinema.height,5.2,1-Math.exp(-realDt*.3));
-    cinema.look=THREE.MathUtils.lerp(cinema.look,1.2,1-Math.exp(-realDt*.35));
+    cinema.angle=cinema.base+THREE.MathUtils.lerp(-.22,.22,THREE.MathUtils.clamp((f.t-.9)/7.7,0,1));
+    cinema.radius=THREE.MathUtils.lerp(cinema.radius,30,1-Math.exp(-realDt*.42));
+    cinema.height=THREE.MathUtils.lerp(cinema.height,6.5,1-Math.exp(-realDt*.3));
+    cinema.look=THREE.MathUtils.lerp(cinema.look,1.5,1-Math.exp(-realDt*.35));
     ship.root.position.y=cinema.y;
     // 镜头飞到位之后，慢放里再炸几下（火药库殉爆），然后船体断开。
     if(f.t>1.3&&f.bursts<3&&f.t>1.3+f.bursts*.62){explode(hullPoint(ship,[6,-5,1.5][f.bursts]),.8);f.bursts++;}
@@ -642,25 +670,29 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     cannonReport(offset.length(),THREE.MathUtils.clamp(offset.normalize().dot(cameraRight),-.85,.85),battery.power);
     shells.push({mesh,velocity,from,type,origin,amount:entry.amount});
   }
+  // 船体是两端收窄的棱柱：船头尖、船尾略收。舷墙顶以下算船体，甲板一层算船员，桅杆和帆的高度算帆装。
+  function insideShip(p,ship,type){
+    const hull=hulls[ship.index],u=p.z/hull.length;
+    if(u<-1||u>1)return false;
+    if(type.field==='rig')return Math.abs(u)<.8&&Math.abs(p.x)<=hull.width*1.2&&p.y>=hull.top-.9&&p.y<=hull.mast;
+    const taper=hullTaper(u);
+    if(Math.abs(p.x)>hull.width*taper)return false;
+    if(type.field==='crew')return p.y>=.2&&p.y<=hull.top+.6;
+    return p.y>=-.5&&p.y<=hull.top;
+  }
+  // 炮弹沿飞行线段每 0.4 米采样一次，落进轮廓就算命中：不会从船壳上半截、舷墙或帆中间穿过去，
+  // 也不会在船头外的空处炸开。
   function intersectShip(start,end,ship,type){
-    const c=Math.cos(ship.yaw),s=Math.sin(ship.yaw);
+    const c=Math.cos(ship.yaw),s=Math.sin(ship.yaw),y=ship.root.position.y;
     const x0=start.x-ship.x,z0=start.z-ship.z,x1=end.x-ship.x,z1=end.z-ship.z;
-    const y=ship.root.position.y;
     localStart.set(c*x0-s*z0,start.y-y,s*x0+c*z0);
     localEnd.set(c*x1-s*z1,end.y-y,s*x1+c*z1);
-    const width=widths[ship.index],length=ends[ship.index];
-    const rig=type.field==='rig';
-    const deck=type.field==='crew';
-    // One compact collision volume per damage channel, in the target's moving frame.
-    const halfWidth=width*(rig?.86:.98),halfLength=length*(rig?.72:.94);
-    hitBox.min.set(-halfWidth,rig?1.7:deck?1.05:-.44,-halfLength);
-    hitBox.max.set(halfWidth,rig?7.2:deck?3.1:1.58,halfLength);
-    if(hitBox.containsPoint(localStart))return 0;
-    const step=localEnd.sub(localStart),lengthSq=step.lengthSq();
-    hitRay.set(localStart,step.normalize());
-    if(!hitRay.intersectBox(hitBox,hitPoint))return Infinity;
-    const u=localStart.distanceToSquared(hitPoint)/Math.max(lengthSq,.000001);
-    return u<=1?Math.sqrt(u):Infinity;
+    const steps=Math.max(1,Math.ceil(localStart.distanceTo(localEnd)/.4));
+    for(let i=0;i<=steps;i++){
+      sample.lerpVectors(localStart,localEnd,i/steps);
+      if(insideShip(sample,ship,type))return i/steps;
+    }
+    return Infinity;
   }
   function nearestEnemy(position){
     let closest=null,best=Infinity;
@@ -745,10 +777,20 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
       const fraction=intersectShip(a,b,ship,ammunition[0]);
       if(fraction<first){first=fraction;target=ship;}
     }
-    return target?{target,point:a.lerp(b,first)}:null;
+    if(target)return {target,point:a.lerp(b,first)};
+    // 地形：鱼雷搁浅、导弹撞上山体都算打空，不能穿过去再打到后面的船。
+    const ground=groundAt(to.x,to.z);
+    if(kind==='torpedo'?ground>to.y-.05:to.y<=ground+.4)return {target:null,point:to.clone()};
+    return null;
   }
   function bonusImpact({target,point},kind,origin){
     const torpedo=kind==='torpedo';
+    if(!target){
+      fx.emit('fire',point,new THREE.Vector3(0,2.4,0),.8,torpedo?2.2:1.6);
+      fx.emit('smoke',point,new THREE.Vector3(.44,.75,.14),2.5,1.4);
+      fx.burst(torpedo||point.y<waveAt(point.x,point.z)+.3?'foam':'wood',point);
+      return;
+    }
     damage({origin,from:player,type:{field:'hull',name:torpedo?'鱼雷':'导弹',special:true},amount:torpedo?110:42},target,point);
     fx.emit('fire',point,new THREE.Vector3(0,2.4,0),.8,torpedo?2.6:1.8);
     fx.emit('smoke',point,new THREE.Vector3(.44,.75,.14),2.5,1.4);
@@ -769,7 +811,8 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
       first=THREE.MathUtils.clamp(before/Math.max(.001,before-after),0,1);
     }
     for(const ship of fleet){
-      if(ship===from||!ship.hull)continue;
+      // 敌舰的炮弹只打玩家，不误伤自己的友舰。
+      if(ship===from||!ship.hull||(from!==player&&ship!==player))continue;
       const u=intersectShip(shotFrom,shotTo,ship,type);
       if(u<first){first=u;target=ship;}
     }
