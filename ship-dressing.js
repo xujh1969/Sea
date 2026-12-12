@@ -1,6 +1,6 @@
 // 舰船外观升级：木纹/帆布材质（舰队模型没有 UV，改用模型空间三向投影，纹理不会随船移动而滑动）与夜间舰灯。
 import * as THREE from 'three';
-import { abs, mix, normalLocal, normalize, positionLocal, sin, smoothstep, texture, transformNormalToView, uniform, vec3 } from 'three/tsl';
+import { abs, materialColor, materialRoughness, mix, normalLocal, normalize, positionLocal, sin, smoothstep, texture, transformNormalToView, uniform, vec3 } from 'three/tsl';
 import { surfaceNoise } from './surface-noise.js';
 
 const WOOD=/plank|timber|varnish|bulwark|spar/i;
@@ -78,17 +78,22 @@ function lanternSpots(scene){
   return spots;
 }
 // 每盏灯对船体做平方反比衰减的暖光：灯附近亮、远处暗，不再整船均匀提亮。
+// 灯位走 uniform、灯数固定为 3（缺的那盏用一个很远的位置补齐）：这样所有舰船的木纹/帆布材质
+// 节点图完全相同，共用同一份着色器——第 3 关第一次画出三桅舰时不必再编译任何新程序。
 function lightPools(spots){
   let sum=null;
-  for(const at of spots){
-    const d=positionLocal.sub(vec3(at.x,at.y,at.z));
+  for(let i=0;i<3;i++){
+    const at=spots[i]||{x:0,y:1e4,z:0};
+    const d=positionLocal.sub(uniform(new THREE.Vector3(at.x,at.y,at.z)));
     const falloff=d.dot(d).mul(.014).add(1).pow(-1);
     sum=sum?sum.add(falloff):falloff;
   }
   return sum;
 }
+// 贴图密度对所有舰船取同一个常数（各船缩放只差几个百分点），这样木纹/帆布材质在同一种船内共用同一份着色器。
+const TILE=.25;
 
-function buildMaterial(src,wood,repeat,pools){
+function buildMaterial(src,wood,pools){
   const name=src.name||'';
   const woodLike=WOOD.test(name),sailLike=SAIL.test(name);
   if(!woodLike&&!sailLike)return src;
@@ -96,26 +101,28 @@ function buildMaterial(src,wood,repeat,pools){
     transparent:src.transparent,opacity:src.opacity});
   material.color.copy(src.color);
   if(src.envNode)material.envNode=src.envNode;
-  const base=vec3(src.color.r,src.color.g,src.color.b);
+  // 颜色与粗糙度直接读材质自身的属性（materialColor / materialRoughness），不再为每种材质各建节点：
+  // 同一艘船的木纹/帆布材质因此共用同一份着色器。否则每种材质都要单独编译一次，
+  // 第一次画出某种船（比如第 3 关的三桅舰）时会卡上一分钟。
   // 灯只照亮附近一小圈：整体压暗，夜里船体只留灯下的暖光，不再整船发亮。
-  material.emissiveNode=base.mul(vec3(1,.72,.42)).mul(lanternLevel).mul(pools).mul(.34);
+  material.emissiveNode=materialColor.mul(vec3(1,.72,.42)).mul(lanternLevel).mul(pools).mul(.34);
   if(woodLike){
     // 木纹：保留模型原有的配色层次，只按木纹明暗调制，并带出法线起伏与粗糙度变化。
-    const {p,n,w}=axes(repeat,vec3(.137,.071,.211));
+    const {p,n,w}=axes(TILE,vec3(.137,.071,.211));
     const luma=blend(wood.albedo,p,w).rgb.dot(vec3(.26,.62,.12));
     const dX=texture(wood.normal,p.zy).rg.mul(2).sub(1),dY=texture(wood.normal,p.xz).rg.mul(2).sub(1),dZ=texture(wood.normal,p.xy).rg.mul(2).sub(1);
     const tangent=vec3(0,dX.y,dX.x).mul(w.x).add(vec3(dY.x,0,dY.y).mul(w.y)).add(vec3(dZ.x,dZ.y,0).mul(w.z));
-    material.colorNode=base.mul(luma.mul(2.4).add(.68).clamp(.58,1.46));
+    material.colorNode=materialColor.mul(luma.mul(2.4).add(.68).clamp(.58,1.46));
     // 粗糙度直接由木纹明暗推出（暗色木缝更糙），省掉一组三向采样。
-    material.roughnessNode=luma.mul(-4).add(1).clamp(0,1).mul(.34).add(src.roughness*.62);
+    material.roughnessNode=luma.mul(-4).add(1).clamp(0,1).mul(.34).add(materialRoughness.mul(.62));
     material.normalNode=transformNormalToView(normalize(n.add(tangent.sub(n.mul(tangent.dot(n))).mul(.62))));
   }else{
     // 帆布：经纬织纹 + 横向拼缝 + 低频旧化斑驳。
-    const {p,w}=axes(repeat*2.9,vec3(.31,.17,.53));
+    const {p,w}=axes(TILE*2.9,vec3(.31,.17,.53));
     const cloth=blend(weave(),p,w).r;
     const seam=smoothstep(.0,.085,abs(sin(positionLocal.y.mul(1.85))));
     const stain=surfaceNoise(positionLocal.mul(.42)).mul(.055).add(1);
-    material.colorNode=base.mul(cloth.mul(.6).add(.69)).mul(seam.mul(.24).add(.76)).mul(stain);
+    material.colorNode=materialColor.mul(cloth.mul(.6).add(.69)).mul(seam.mul(.24).add(.76)).mul(stain);
     material.roughnessNode=cloth.mul(.1).add(.88);
   }
   return material;
@@ -127,13 +134,13 @@ export function dressShipAsset(asset,wood,worldScale){
   if(!asset||!wood)return;
   const spots=lanternSpots(asset.scene);
   spotCache.set(asset.scene,spots);
-  const pools=lightPools(spots),repeat=worldScale/2.6;
+  const pools=lightPools(spots);
   const cache=new Map();
   asset.scene.traverse(node=>{
     if(!node.isMesh)return;
     const src=node.material;
     if(!src||!src.isMeshStandardMaterial)return;
-    if(!cache.has(src.uuid))cache.set(src.uuid,buildMaterial(src,wood,repeat,pools));
+    if(!cache.has(src.uuid))cache.set(src.uuid,buildMaterial(src,wood,pools));
     node.material=cache.get(src.uuid);
   });
 }

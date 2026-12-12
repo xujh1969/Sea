@@ -5,7 +5,7 @@ import { createBonusWeapons } from './bonus-weapons.js?v=4';
 import { markHull, restoreHull } from './hull-damage.js?v=2';
 import { createShotTrails } from './shot-trails.js?v=2';
 import { hullOverlap, ramLosses } from './fleet-contact.js';
-import { dressShipAsset, addLanterns, setLanternGlow } from './ship-dressing.js?v=3';
+import { dressShipAsset, addLanterns, setLanternGlow } from './ship-dressing.js?v=6';
 
 const ships=['ivory-frigate','black-cutter','black-brig'];
 const ammunition=[
@@ -205,13 +205,22 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     for(const mast of ship.masts)mast.rotation.set(0,0,0);
     pose(ship,ship.sailTime);
   }
+  // 敌舰实例按型号留在池子里复用。每关都重新克隆一遍的话，新网格第一次渲染时要重新生成一遍着色器节点图，
+  // 开局会卡上一两秒（三桅舰有近百块网格，最明显）。复用实例后，换关只是把船挪个位置、开局不再卡。
+  const pool={1:[],2:[],3:[]};
+  function makeShip(kind){
+    const asset=assets[kind],root=new THREE.Group();
+    return fitShip({scene:asset.scene.clone(true),animations:asset.animations},kind,root);
+  }
+  function takeShip(kind){return pool[kind].pop()||makeShip(kind);}
   function buildFleet(){
+    finishWarmup();
     fleet.length=1;healthBars.length=0;health.replaceChildren();
     health.dataset.level=String(level+1);
-    for(const ship of enemies){restoreHull(ship);ship.root.removeFromParent();}
+    for(const ship of enemies){restoreHull(ship);ship.root.removeFromParent();pool[ship.index].push(ship);}
     enemies.length=0;
     waves[level].forEach((kind,i)=>{
-      const asset=assets[kind],root=new THREE.Group(),ship=fitShip({scene:asset.scene.clone(true),animations:asset.animations},kind,root);
+      const ship=takeShip(kind),root=ship.root;
       // 每关换一个来袭方向：按关卡轮转进攻路线。
       const [x,z,rallyX,rallyZ]=approaches[(i+level)%approaches.length];
       Object.assign(ship,{x,z,rallyX,rallyZ,yaw:Math.atan2(rallyX-x,rallyZ-z),id:i+1,entryDelay:i>2?(i-2)*18:0});
@@ -226,13 +235,55 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
       label.append(bar);health.append(label);healthBars.push(bar);
     }
   }
+  // 下一关要用的船在后台提前建好并预热（分批放开网格，不卡画面），换关时就没有任何生成/编译开销。
+  const warmQueue=[];
+  let prepared=false;
+  function prepareNextWave(){
+    const next=waves[level+1];
+    if(!next)return;
+    const have={1:pool[1].length,2:pool[2].length,3:pool[3].length},need={1:0,2:0,3:0};
+    for(const ship of enemies)have[ship.index]++;
+    for(const kind of next)need[kind]++;
+    const build=()=>{
+      for(const kind of [1,2,3]){
+        for(let i=have[kind];i<need[kind];i++){const ship=makeShip(kind);pool[kind].push(ship);warmQueue.push(ship);}
+      }
+    };
+    if(need[3]>have[3]&&!assets[3])preloadGalleon().then(build);else build();
+  }
   function reset(){
     if(outcome==='loading')return;
-    time=0;tick=0;sail=0;ammo=0;outcome='running';aim=null;previousHUD='';
+    time=0;tick=0;sail=0;ammo=0;outcome='running';aim=null;previousHUD='';prepared=false;
     Object.assign(counters,{volleys:0,hits:0,misses:0,enemyShots:0,enemyHits:0,enemyMisses:0,earlyEnemyShots:0,nearMisses:0,rams:0,ramSinks:0});
     recentRams.clear();
     stopEffects();restore(player);buildFleet();controls();
     tell('第 '+(level+1)+' 关 · 黑帆舰队正在从外海驶来');
+  }
+  // 三桅舰模型较大：过关后就在后台预载，避免点「开始第 3 关」时卡在加载上。
+  let galleonLoad=null,warmup=null;
+  function preloadGalleon(){
+    if(assets[3])return Promise.resolve();
+    if(!galleonLoad){
+      galleonLoad=new GLTFLoader().loadAsync('./assets/fleet/black-galleon.glb')
+        .then(asset=>{assets[3]=asset;dressShipAsset(assets[3],wood,scales[3]);})
+        .catch(error=>{galleonLoad=null;console.error(error);});
+    }
+    return galleonLoad;
+  }
+  // 把一艘船缩小到几乎看不见放进场景，分批放开它的网格：每帧只放开几块，
+  // 把着色器节点图的生成和几何体上传摊到几十帧里，画面不会卡住；
+  // 等真正开局时，该准备的都已经准备好了。
+  function warmShip(ship){
+    if(warmup)return;
+    const node=ship.root,meshes=[];
+    node.traverse(m=>{if(m.isMesh){m.visible=false;m.frustumCulled=false;meshes.push(m);}});
+    node.scale.setScalar(.001);node.position.copy(player.root.position);
+    scene.add(node);warmup={node,meshes,index:0,tail:3};
+  }
+  function finishWarmup(){
+    if(!warmup)return;
+    for(const m of warmup.meshes){m.visible=true;m.frustumCulled=true;}
+    warmup.node.scale.setScalar(1);scene.remove(warmup.node);warmup=null;
   }
   action.addEventListener('click',async()=>{
     if(outcome==='won'){
@@ -241,9 +292,9 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     }
     if(outcome==='harbor'){
       if(waves[level+1].includes(3)&&!assets[3]){
-        outcome='loading';
-        try{assets[3]=await new GLTFLoader().loadAsync('./assets/fleet/black-galleon.glb');dressShipAsset(assets[3],wood,scales[3]);}
-        catch(error){outcome='harbor';tell('三桅舰资源加载失败，请重试');console.error(error);return;}
+        outcome='loading';tell('正在加载三桅舰模型…');
+        await preloadGalleon();
+        if(!assets[3]){outcome='harbor';tell('三桅舰资源加载失败，请重试');return;}
       }
       level++;
     }else if(outcome==='complete')level=0;
@@ -711,7 +762,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     const text=time<logUntil&&outcome==='harbor'?log:message[outcome]??(time<logUntil?log:
       approaching?'第 '+(level+1)+' 关 · 黑帆舰队正在接近':'');
     if(text!==previousHUD){report.textContent=text;previousHUD=text;}
-    const label={won:'查看奖品',harbor:'开始第 '+(level+2)+' 关',complete:'重玩战役',lost:'重试本关'}[outcome];
+    const label={won:'查看奖品',harbor:'开始第 '+(level+2)+' 关',complete:'重玩战役',lost:'重试本关',loading:'正在加载三桅舰…'}[outcome];
     action.hidden=!label;
     if(label&&action.textContent!==label)action.textContent=label;
     const trim=['收帆','落帆','升帆'][sail];
@@ -740,6 +791,16 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
   }
   function update({dt,x,z,yaw,wave,speed,target,throttle,brake,specialHeld=false,rain=0,roughness=0,night=0}){
     if(dt<=0)return;
+    if(!prepared&&time>3&&(outcome==='running'||outcome==='harbor')){prepared=true;prepareNextWave();}
+    if(warmup){
+      if(warmup.index<warmup.meshes.length){
+        for(let i=0;i<3&&warmup.index<warmup.meshes.length;i++)warmup.meshes[warmup.index++].visible=true;
+      }else if(--warmup.tail<=0)finishWarmup();
+    }else if(warmQueue.length){
+      // 队列里的船如果已经被这一关取走，就不用再预热了。
+      const ship=warmQueue.shift();
+      if(pool[ship.index].includes(ship)&&!enemies.includes(ship))warmShip(ship);
+    }
     time+=dt;waveAt=wave;wet=rain;storm=roughness;shake=Math.max(0,shake-dt*2.4);setLanternGlow(night);
     const turn=yaw-player.yaw,roll=boat.rotation.z;
     Object.assign(player,{x,z,yaw,dx:Math.sin(yaw)*speed,dz:Math.cos(yaw)*speed,
@@ -771,6 +832,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
       if(!player.hull)outcome='lost';
       else if(enemies.every(s=>!s.hull)){
         outcome='won';
+        preloadGalleon();
         openPrizes(level+1,level===waves.length-1);
       }
     }
@@ -790,6 +852,14 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
       ctx.beginPath();ctx.arc(px(enemy.x),pz(enemy.z),2.7,0,Math.PI*2);ctx.fill();
     }
   }
+  // 调试：?harbor 开局直接停在港口界面，用来验证「按 W A S D 直接开始这一关」。
+  function enterHarbor(){
+    stopEffects();restore(player);sail=0;
+    // 先让这一关的舰队完整渲染一帧（把着色器节点图准备好）再藏起来，和正常打到港口时的状态一致。
+    const hiding=enemies.slice();
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{for(const ship of hiding)if(!enemies.includes(ship))ship.root.visible=false;}));
+    outcome='harbor';preloadGalleon();
+  }
   // 调试：?level=N 直接从第 N 关开始；?prize=deckgun|machinegun|torpedo|missile 开局直接装备一件奖励武器。
   level=battleStartLevel()-1;
   const prizeParam=new URLSearchParams(location.search).get('prize');
@@ -798,6 +868,6 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     activePrize={id:prizeParam,weapon:true,name};bonus.equip(prizeParam);
   }
   reset();
-  return {update,key,reset,drawMap,adjustSpeed,movePlayer,get active(){return outcome==='running';},
+  return {update,key,reset,drawMap,adjustSpeed,movePlayer,advance:()=>action.click(),enterHarbor,get active(){return outcome==='running';},
     get shake(){return shake;},get locked(){return outcome!=='running'&&outcome!=='lost';}};
 }

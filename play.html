@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>环游海岛</title><link rel="icon" href="data:,"><link rel="stylesheet" href="./style.css?v=56-hit-flash">
-<script type="importmap">{"imports":{"./lighting.js":"./lighting.js?v=2-start-time","./ocean.js":"./ocean.js?v=51-reefs","three":"./vendor/build/three.webgpu.js","three/webgpu":"./vendor/build/three.webgpu.js","three/tsl":"./vendor/build/three.tsl.js"}}</script>
-<link rel="modulepreload" href="./vendor/build/three.webgpu.js"><link rel="modulepreload" href="./vendor/build/three.core.js">
+<script type="importmap">{"imports":{"./lighting.js":"./lighting.js?v=2-start-time","./ocean.js":"./ocean.js?v=51-reefs","three":"./vendor/build/three.webgpu.js?v=2-shader-share","three/webgpu":"./vendor/build/three.webgpu.js?v=2-shader-share","three/tsl":"./vendor/build/three.tsl.js?v=2-shader-share"}}</script>
+<link rel="modulepreload" href="./vendor/build/three.webgpu.js?v=2-shader-share"><link rel="modulepreload" href="./vendor/build/three.core.js">
 </head><body class="starting">
 <div id="hit-flash" aria-hidden="true"></div>
 <header><h1>环游海岛</h1><p>从浅湾驶向外海</p></header>
@@ -39,5 +39,5 @@
     for(const heading of document.querySelectorAll('header h1,#loading h2'))heading.textContent=document.title;
   }
 </script>
-<script type="module" src="./main.js?v=92-ballistics"></script>
+<script type="module" src="./main.js?v=95-shader-share"></script>
 </body></html>

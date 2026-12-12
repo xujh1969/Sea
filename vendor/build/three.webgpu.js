@@ -17513,7 +17513,11 @@ class MorphNode extends Node {
 		if ( hasMorphPosition === true ) positionLocal.mulAssign( this.morphBaseInfluence );
 		if ( hasMorphNormals === true ) normalLocal.mulAssign( this.morphBaseInfluence );
 
-		const width = int( size.width );
+		// 本地补丁：原实现把变形目标纹理的宽度写成着色器里的常量，
+		// 而每块带变形目标的网格宽度都不同，于是每块网格都要单独编译一份着色器
+		// （一艘三桅舰的几十块帆就是几十份，第一次出现时要卡几十秒）。
+		// 改成运行时读取（每个网格一个宽度 uniform），节点图相同的网格就能共用同一份着色器。
+		const width = int( uniform( size.width ) );
 
 		Loop( morphTargetsCount, ( { i } ) => {
 
@@ -59310,8 +59314,20 @@ void main() {
 
 			} else if ( type === 'buffer' ) {
 
-				node.name = `NodeBuffer_${ node.id }`;
-				uniformNode.name = `buffer${ node.id }`;
+				// 本地补丁：原来用节点 id 给缓冲 uniform 起名（buffer<node.id>）。
+				// 变形目标权重、实例矩阵这类缓冲节点是每块网格各建一个的，id 各不相同，
+				// 于是每块网格生成的着色器代码都不一样，只能各编译一份——
+				// 一艘三桅舰的几十块帆就是几十份程序，第一次出现时要卡几十秒。
+				// 改成按节点在当前构建器里首次出现的顺序编号：同一节点在顶点/片元阶段同名，
+				// 不同网格的对应节点编号相同，节点图相同的网格就能共用同一份着色器。
+				const bufferIds = this._nodeBufferIds || ( this._nodeBufferIds = new WeakMap() );
+				let bufferIndex = bufferIds.get( node );
+				if ( bufferIndex === undefined ) {
+					bufferIndex = ( this._nodeBufferCount = ( this._nodeBufferCount || 0 ) + 1 );
+					bufferIds.set( node, bufferIndex );
+				}
+				node.name = `NodeBuffer_${ bufferIndex }`;
+				uniformNode.name = `buffer${ bufferIndex }`;
 
 				const buffer = new NodeUniformBuffer( node, group );
 				buffer.name = node.name;

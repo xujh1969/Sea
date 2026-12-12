@@ -18,7 +18,7 @@ import { createMarineAudio } from './audio.js?v=14-cannon';
 import { contactsOuterIsland, createOuterDepth, createOuterIslands, islandLanternSite, islandOutline, outerIslands } from './islands.js?v=56-strata';
 import { createReefSplats } from './reef-splats.js?v=54-splats';
 import { createPost } from './post.js?v=5-cinematic';
-import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=24';
+import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=31';
 const $=s=>document.querySelector(s);
 const notice=$('#notice'), loading=$('#loading');
 const loadingStep=$('#loading-step'), loadingProgress=$('#loading-progress');
@@ -273,9 +273,12 @@ async function start(){
   addEventListener('keydown',e=>{
     if(arrows.includes(e.code)&&e.target instanceof HTMLSelectElement)return;
     // 焦点停在按钮/下拉框上时，空格原本会被浏览器用来激活该控件并直接返回，导致舷炮打不出来。
-    // 这里只拦掉控件的默认行为，按钮仍可用回车激活，空格照常交给海战模块齐射。
-    if((e.target instanceof HTMLButtonElement||e.target instanceof HTMLSelectElement)&&e.code==='Space')e.preventDefault();
-    if(battle?.locked)return;
+    // 这里只拦掉控件的默认行为（抽奖对话框里的按钮除外，那里空格要留给「抽取奖励」），按钮仍可用回车激活。
+    if((e.target instanceof HTMLButtonElement||e.target instanceof HTMLSelectElement)&&e.code==='Space'&&!e.target.closest('dialog'))e.preventDefault();
+    // 结算/港口界面下直接按 W A S D（或方向键）就开始这一关，不必去找按钮；按住不放的话开打后立刻起航。
+    const moveKeys=['KeyW','KeyA','KeyS','KeyD',...arrows];
+    if(battle?.locked&&!e.repeat&&moveKeys.includes(e.code))battle.advance();
+    if(battle?.locked&&!moveKeys.includes(e.code))return;
     if(['KeyW','KeyA','KeyS','KeyD','KeyR','Digit1','Digit2','Digit3',...arrows].includes(e.code))e.preventDefault();
     if(battle&&(e.code==='Space'||e.code==='KeyX'||/^Digit[4567]$/.test(e.code)))e.preventDefault();
     keys.add(e.code);
@@ -297,6 +300,7 @@ async function start(){
   rain.frustumCulled=false;rain.renderOrder=3;scene.add(rain);
   const dropSeeds=Array.from({length:drops},()=>[Math.random(),Math.random(),Math.random()]);
   reset();
+  if(params.has('harbor'))battle?.enterHarbor();
   function drawMap() {
     const scale=battle?.54:.38,width=map.canvas.width,height=map.canvas.height,originZ=battle?20:-43;
     const px=q=>width*.48+q*scale,pz=q=>height*.50+(q-originZ)*scale;
