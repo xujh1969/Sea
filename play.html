@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>环游海岛</title><link rel="icon" href="data:,"><link rel="stylesheet" href="./style.css?v=56-hit-flash">
+<title>环游海岛</title><link rel="icon" href="data:,"><link rel="stylesheet" href="./style.css?v=57-lock">
 <script type="importmap">{"imports":{"./lighting.js":"./lighting.js?v=2-start-time","./ocean.js":"./ocean.js?v=51-reefs","three":"./vendor/build/three.webgpu.js?v=2-shader-share","three/webgpu":"./vendor/build/three.webgpu.js?v=2-shader-share","three/tsl":"./vendor/build/three.tsl.js?v=2-shader-share"}}</script>
 <link rel="modulepreload" href="./vendor/build/three.webgpu.js?v=2-shader-share"><link rel="modulepreload" href="./vendor/build/three.core.js">
 </head><body class="starting">
@@ -32,6 +32,7 @@
 </dialog>
 <button id="map-toggle" type="button" aria-expanded="false" aria-controls="map" hidden>地图</button>
 <div id="battle-reticle" aria-hidden="true" hidden></div>
+<div id="battle-lock" aria-hidden="true" hidden></div>
 <footer><div id="helm-help"><kbd>W</kbd><kbd>↑</kbd> 加速 <kbd>S</kbd><kbd>↓</kbd> 减速 / 倒车 <kbd>A</kbd><kbd>D</kbd><kbd>←</kbd><kbd>→</kbd> 转向 <kbd>R</kbd> 重开</div><div id="views"><a class="scene-link" href="./">首页</a><a id="voyage-mode" class="scene-link" href="?battle=1">海岛保卫战</a><select id="weather" aria-label="天气模式"><option value="auto">自动天气</option><option value="0">晴天</option><option value="1">细雨</option><option value="2">雷暴</option></select><button id="sound" aria-pressed="false" type="button">声音关</button><button data-view="0" aria-pressed="true">1 跟船</button><button data-view="1" aria-pressed="false">2 上帝视角</button><button data-view="2" aria-pressed="false">3 船舷</button></div></footer>
 <script>
   if(new URLSearchParams(location.search).has('battle')){
@@ -39,5 +40,5 @@
     for(const heading of document.querySelectorAll('header h1,#loading h2'))heading.textContent=document.title;
   }
 </script>
-<script type="module" src="./main.js?v=95-shader-share"></script>
+<script type="module" src="./main.js?v=98-finale"></script>
 </body></html>

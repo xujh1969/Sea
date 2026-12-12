@@ -18,7 +18,7 @@ import { createMarineAudio } from './audio.js?v=14-cannon';
 import { contactsOuterIsland, createOuterDepth, createOuterIslands, islandLanternSite, islandOutline, outerIslands } from './islands.js?v=56-strata';
 import { createReefSplats } from './reef-splats.js?v=54-splats';
 import { createPost } from './post.js?v=5-cinematic';
-import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=31';
+import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=36';
 const $=s=>document.querySelector(s);
 const notice=$('#notice'), loading=$('#loading');
 const loadingStep=$('#loading-step'), loadingProgress=$('#loading-progress');
@@ -277,7 +277,11 @@ async function start(){
     if((e.target instanceof HTMLButtonElement||e.target instanceof HTMLSelectElement)&&e.code==='Space'&&!e.target.closest('dialog'))e.preventDefault();
     // 结算/港口界面下直接按 W A S D（或方向键）就开始这一关，不必去找按钮；按住不放的话开打后立刻起航。
     const moveKeys=['KeyW','KeyA','KeyS','KeyD',...arrows];
-    if(battle?.locked&&!e.repeat&&moveKeys.includes(e.code))battle.advance();
+    // 特写期间按空格 / 回车 / Esc 跳过（开头 1.5 秒内不响应，免得开火的那一下直接跳过去）。
+    if(battle?.finale&&!e.repeat&&(e.code==='Space'||e.code==='Enter'||e.code==='Escape')){battle.skipFinale();return;}
+    // 过关后按回车或空格查看奖品；港口界面按 W A S D（或方向键）直接开始下一关。
+    if(battle?.won&&!e.repeat&&(e.code==='Enter'||e.code==='Space')){battle.advance();return;}
+    if(battle?.waiting&&!e.repeat&&moveKeys.includes(e.code))battle.advance();
     if(battle?.locked&&!moveKeys.includes(e.code))return;
     if(['KeyW','KeyA','KeyS','KeyD','KeyR','Digit1','Digit2','Digit3',...arrows].includes(e.code))e.preventDefault();
     if(battle&&(e.code==='Space'||e.code==='KeyX'||/^Digit[4567]$/.test(e.code)))e.preventDefault();
@@ -361,10 +365,14 @@ async function start(){
   document.documentElement.dataset.renderer=renderer.backend.constructor.name;
   // ?debug exposes the scene handles and surfaces WebGPU validation errors on <html data-gpu-error>.
   if(params.has('debug')){
-    window.__sea={scene,camera,renderer,boat,sky};
+    window.__sea={scene,camera,renderer,boat,sky,battle};
     renderer.backend.device?.addEventListener?.('uncapturederror',e=>{
       document.documentElement.dataset.gpuError=(document.documentElement.dataset.gpuError||'')+' | '+(e.error?.message||String(e.error));
     });
+    // 调试：派发 sea-debug-sink 事件可以直接击沉全部敌舰，用来验证最后一击特写；
+    // 派发 sea-debug-fleet 事件把舰队场景树的状态写到 <html data-sea-fleet>。
+    addEventListener('sea-debug-sink',()=>battle?.debugSink());
+    addEventListener('sea-debug-fleet',()=>{document.documentElement.dataset.seaFleet=battle?.debugFleet();});
   }
   renderer.setAnimationLoop((now)=>{
     frames++;
@@ -389,7 +397,9 @@ async function start(){
       }
       fpsStart=now;frames=0;
     }
-    const dt=Math.min((now-last)/1000,.05);last=now;t+=dt;elapsed+=dt;
+    const realDt=Math.min((now-last)/1000,.05);
+    // 击沉最后一艘敌舰的特写期间，海战模块会把时间放慢（先定格、再慢放）。
+    const dt=realDt*(battle?.timeScale??1);last=now;t+=dt;elapsed+=dt;
     const daylight=daylightAt((now-dayStarted)/1000);
     sky.dusk.value=daylight.dusk;sky.night.value=daylight.night;
     sky.morning.value=Number(daylight.morning);
@@ -504,9 +514,17 @@ async function start(){
         aim.set(x+fx*14+rx*7,center+3.2,z+fz*14+rz*7);
       }
     }
+    // 击沉最后一艘敌舰的特写：镜头绕着正在解体的敌舰转，位置由海战模块给出。
+    const cinema=battle?.cinema;
+    if(cinema){
+      offset.set(cinema.x+Math.sin(cinema.angle)*cinema.radius,cinema.y+cinema.height,cinema.z+Math.cos(cinema.angle)*cinema.radius);
+      offset.y=Math.max(offset.y,wave(offset.x,offset.z)+.53);
+      aim.set(cinema.x,cinema.y+cinema.look,cinema.z);
+    }
     const dockView=!battle&&view===0&&stage===0?1-THREE.MathUtils.smoothstep(Math.hypot(x-15,z-15),1,14):0;
     offset.lerp(introCamera,dockView);aim.lerp(introAim,dockView);
-    const ease=resetCamera?1:1-Math.exp(-dt*(view===0?4.5:view===1?3.8:9));
+    // 特写期间镜头按真实时间飞过去（世界此时是定住的），其余时候跟随游戏时间。
+    const ease=resetCamera?1:1-Math.exp(-(cinema?realDt*3.2:dt*(view===0?4.5:view===1?3.8:9)));
     camera.position.lerp(offset,ease);look.lerp(aim,ease);camera.lookAt(look); resetCamera=false;
     // 我舰中弹时的镜头震动（由海战模块给出强度）。
     const shake=battle?.shake??0;
@@ -559,7 +577,7 @@ async function start(){
     wake.update({t,x:x-(battle?fx*5:0),z:z-(battle?fz*5:0),speed:forwardSpeed,fx,fz,wave});
     coastalSpray.update({camera,t,wave,x,z,storm});
     if(!battle)bowWater.update({t,dt,x,z,speed:forwardSpeed,fx,fz,wave,boat,storm});
-    battle?.update({dt,x,z,yaw,wave,speed,target,throttle,brake,specialHeld:keys.has('KeyX'),rain:wet,roughness:storm,night});
+    battle?.update({dt,realDt,x,z,yaw,wave,speed,target,throttle,brake,specialHeld:keys.has('KeyX'),rain:wet,roughness:storm,night});
     rainRipples.update({t,x,z,wet,wave});
     sound.update({wet,storm,exposure,speed:Math.abs(speed),beat,sailing:inBattle});
     if((hud+=dt)>.12){

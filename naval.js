@@ -80,7 +80,7 @@ export function battleWeatherAt(elapsed){
 }
 
 function createEffects(scene){
-  const colors={flash:0xffc46a,spark:0xff9b44,smoke:0xb4aea6,mist:0xe4f8ff,foam:0xe8faff,wood:0xb48357,fire:0xff662e};
+  const colors={flash:0xffc46a,spark:0xff9b44,smoke:0xb4aea6,mist:0xe4f8ff,foam:0xe8faff,wood:0xb48357,fire:0xff662e,blast:0xff7a2e};
   const cloud=document.createElement('canvas');cloud.width=cloud.height=96;
   const ctx=cloud.getContext('2d');
   for(let i=0;i<21;i++){
@@ -93,23 +93,27 @@ function createEffects(scene){
   const geometry=new THREE.SphereGeometry(1,7,5);
   const makePool=(count,smoke,glow)=>({cursor:0,slots:Array.from({length:count},()=>{
     const base={transparent:true,depthWrite:false,fog:true};
-    const mesh=smoke?new THREE.Sprite(new THREE.SpriteMaterial({...base,map:cloudMap})):
+    const mesh=smoke?new THREE.Sprite(new THREE.SpriteMaterial({...base,map:cloudMap,toneMapped:!glow,
+        blending:glow?THREE.AdditiveBlending:THREE.NormalBlending})):
       new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({...base,toneMapped:!glow,
         blending:glow?THREE.AdditiveBlending:THREE.NormalBlending}));
     mesh.visible=false;mesh.renderOrder=smoke?5:4;scene.add(mesh);
     return {mesh,life:0};
   })});
   const smokePool=makePool(60,true,false),glowPool=makePool(36,false,true),solidPool=makePool(92,false,false);
-  const slots=[...smokePool.slots,...glowPool.slots,...solidPool.slots];
+  // 爆炸火球用柔和的叠加贴图，不用多面体小球：放大以后多面体的棱角很明显。
+  const blastPool=makePool(28,true,true);
+  const slots=[...smokePool.slots,...glowPool.slots,...solidPool.slots,...blastPool.slots];
   function emit(kind,at,velocity,life,size){
-    const pool=kind==='smoke'||kind==='mist'?smokePool:kind==='flash'||kind==='spark'?glowPool:solidPool;
+    const pool=kind==='blast'?blastPool:kind==='smoke'||kind==='mist'?smokePool:kind==='flash'||kind==='spark'?glowPool:solidPool;
     const p=pool.slots[pool.cursor++%pool.slots.length];
     p.kind=kind;p.age=0;p.life=life;p.size=size;
     p.velocity=velocity;
     p.mesh.position.copy(at);p.mesh.visible=true;p.mesh.scale.setScalar(size);
     p.mesh.material.color.setHex(colors[kind]);p.mesh.material.opacity=1;
-    if(pool===smokePool)p.mesh.material.rotation=Math.random()*Math.PI;
+    if(pool===smokePool||pool===blastPool)p.mesh.material.rotation=Math.random()*Math.PI;
     if(kind==='flash')p.mesh.material.color.multiplyScalar(3.2);
+    if(kind==='blast')p.mesh.material.color.multiplyScalar(2.2);
   }
   function burst(kind,at){
     const water=kind==='foam';
@@ -134,9 +138,9 @@ function createEffects(scene){
       const u=p.age/p.life;
       p.mesh.position.addScaledVector(p.velocity,dt);
       if(p.kind==='foam'||p.kind==='wood')p.velocity.y-=dt*9;
-      const spread=p.kind==='smoke'?1+u*3:p.kind==='mist'?1+u*1.9:1-u*.6;
+      const spread=p.kind==='smoke'?1+u*3:p.kind==='mist'?1+u*1.9:p.kind==='blast'?1+u*2.3:1-u*.6;
       p.mesh.scale.set(p.size*spread,p.size*spread*(p.kind==='foam'||p.kind==='mist'?1.75:1),p.size*spread);
-      p.mesh.material.opacity=(1-u)**2*(p.kind==='smoke'?.83:p.kind==='mist'?.72:1);
+      p.mesh.material.opacity=(1-u)**2*(p.kind==='smoke'?.83:p.kind==='mist'?.72:p.kind==='blast'?.9:1);
     }
   }
   return {emit,burst,update,clear(){for(const p of slots)p.mesh.visible=false;}};
@@ -196,8 +200,188 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     for(const entry of shells){trails.release(entry);entry.mesh.removeFromParent();}
     shells.length=scheduled.length=0;fx.clear();bonus.clear();bonusButtonHeld=false;
   }
+  // ── 最后一击特写 ──────────────────────────────────────────────────────
+  // 最后一艘敌舰被击沉时不再直接跳到抽奖：镜头追过去，时间先定格再慢放，
+  // 看清爆炸、船体解体和沉没，全部沉下去之后才宣布本关结束。
+  let finale=null,cinemaOn=false;
+  const cinema={x:0,y:0,z:0,angle:0,radius:0,height:0,look:0};
+  function hullPoint(ship,along,up=2.2){
+    return new THREE.Vector3(ship.x+Math.sin(ship.yaw)*along,waveAt(ship.x,ship.z)+up,ship.z+Math.cos(ship.yaw)*along);
+  }
+  function explode(at,power){
+    fx.emit('blast',at,new THREE.Vector3(0,1.1,0),.55+.25*power,3+2.4*power);
+    for(let i=0;i<Math.round(6*power);i++){
+      const angle=i*1.05+Math.random()*.7,r=(1.5+Math.random()*3.2)*power;
+      fx.emit('blast',at,new THREE.Vector3(Math.cos(angle)*r,1.8+Math.random()*4*power,Math.sin(angle)*r),.75+Math.random()*.7,1.5+Math.random()*1.7*power);
+    }
+    for(let i=0;i<Math.round(10*power);i++){
+      const angle=i*.62+Math.random()*.5,r=(2+Math.random()*5.2)*power;
+      fx.emit('wood',at,new THREE.Vector3(Math.cos(angle)*r,3.4+Math.random()*7,Math.sin(angle)*r),1.2+Math.random()*1.3,.14+Math.random()*.2);
+    }
+    for(let i=0;i<Math.round(5*power);i++){
+      fx.emit('smoke',new THREE.Vector3(at.x+(Math.random()-.5)*3,at.y+(Math.random()-.5)*1.4,at.z+(Math.random()-.5)*3),
+        new THREE.Vector3((Math.random()-.5)*.9,1.3+Math.random()*1.4,(Math.random()-.5)*.9),2.4+Math.random()*1.8,1.6+Math.random()*1.4*power);
+    }
+    fx.burst('foam',new THREE.Vector3(at.x,waveAt(at.x,at.z)+.12,at.z));
+    shake=Math.min(1,shake+.45+.4*power);
+    cannonReport(camera.position.distanceTo(at),0,1.1+power);
+  }
+  // 按三角形重心把网格分成船艏、船艉两半：断口沿着三角形的边走，是参差不齐的。
+  // 两半共用原来的顶点缓冲，只各建一份索引。
+  function splitGeometry(geometry){
+    const index=geometry.index,position=geometry.attributes.position;
+    if(!index)return null;
+    const groups=geometry.groups.length?geometry.groups:[{start:0,count:index.count,materialIndex:0}];
+    const halves=[[],[]];
+    for(const group of groups){
+      const lists=[[],[]];
+      for(let i=group.start;i<group.start+group.count;i+=3){
+        const a=index.getX(i),b=index.getX(i+1),c=index.getX(i+2);
+        ((position.getZ(a)+position.getZ(b)+position.getZ(c))/3<0?lists[0]:lists[1]).push(a,b,c);
+      }
+      halves[0].push(lists[0]);halves[1].push(lists[1]);
+    }
+    return halves.map(list=>{
+      const half=new THREE.BufferGeometry(),order=[];
+      for(const [name,attribute] of Object.entries(geometry.attributes))half.setAttribute(name,attribute);
+      list.forEach((triangles,g)=>{
+        if(!triangles.length)return;
+        half.addGroup(order.length,triangles.length,groups[g].materialIndex);
+        for(const value of triangles)order.push(value);
+      });
+      half.setIndex(order);
+      if(geometry.boundingBox)half.boundingBox=geometry.boundingBox.clone();
+      if(geometry.boundingSphere)half.boundingSphere=geometry.boundingSphere.clone();
+      return half;
+    });
+  }
+  // 沿龙骨中段把船拆开：横跨断口的网格按三角形分到船艏、船艉两半，桅杆各自倒向一边。
+  // 资产空间里船头朝 -z，三组枢轴都挂在原来的模型根节点下，位置和姿态沿用原来的。
+  function breakShip(ship){
+    const stage=ship.root.children[0];
+    // GLB 的场景根节点下面往往还套着一层总的空节点，零件在那一层里。
+    let parts=stage;
+    while(parts.children.length===1&&!parts.children[0].isMesh&&parts.children[0].children.length)parts=parts.children[0];
+    const pivots={bow:new THREE.Group(),mid:new THREE.Group(),stern:new THREE.Group()};
+    parts.add(pivots.bow,pivots.mid,pivots.stern);
+    ship.root.updateMatrixWorld(true);
+    const homes=[],center=new THREE.Vector3();
+    const take=(node,pivot,hidden=false)=>{
+      homes.push({node,parent:node.parent,position:node.position.clone(),quaternion:node.quaternion.clone(),scale:node.scale.clone(),hidden});
+      pivot.attach(node);
+    };
+    for(const node of parts.children.slice()){
+      if(pivots.bow===node||pivots.mid===node||pivots.stern===node)continue;
+      if(node.name.startsWith('Mast_')){
+        // 桅杆连同帆整体挂到所属的那一半上；正中的主桅单独算一份。
+        take(node,node.position.z<-.5?pivots.bow:node.position.z>.5?pivots.stern:pivots.mid);
+        continue;
+      }
+      const meshes=[];
+      node.traverse(child=>{if(child.isMesh)meshes.push(child);});
+      if(!meshes.length){
+        // 空节点（炮位等）：跟着所在的那一半走。
+        take(node,node.position.z<-.5?pivots.bow:node.position.z>.5?pivots.stern:pivots.mid);
+        continue;
+      }
+      for(const mesh of meshes){
+        const geometry=mesh.geometry;
+        if(!geometry.boundingBox)geometry.computeBoundingBox();
+        const spans=geometry.boundingBox.min.z<-1.5&&geometry.boundingBox.max.z>1.5;
+        const halves=spans&&!geometry.morphAttributes.position?splitGeometry(geometry):null;
+        if(halves){
+          for(const [half,pivot] of [[halves[0],pivots.bow],[halves[1],pivots.stern]]){
+            const piece=new THREE.Mesh(half,mesh.material);
+            mesh.matrixWorld.decompose(piece.position,piece.quaternion,piece.scale);
+            pivot.attach(piece);
+          }
+          take(mesh,pivots.mid,true);mesh.visible=false;
+          continue;
+        }
+        center.copy(geometry.boundingBox.getCenter(center)).applyMatrix4(mesh.matrixWorld);
+        stage.worldToLocal(center);
+        take(mesh,center.z<-.5?pivots.bow:center.z>.5?pivots.stern:pivots.mid);
+      }
+    }
+    if(ship.lanterns)take(ship.lanterns,pivots.mid);
+    ship.broken={stage,homes,pivots};
+    finale.parts={
+      pivots,scale:stage.scale.x,foam:0,
+      masts:ship.masts.map(mast=>({
+        mast,angle:0,
+        ...(mast.position.z<-.5?{axis:'x',rate:-.52,limit:1.5}:mast.position.z>.5?{axis:'x',rate:.4,limit:1.42}:{axis:'z',rate:.46,limit:1.46})
+      }))
+    };
+  }
+  function unbreak(ship){
+    const broken=ship.broken;
+    if(!broken)return;
+    for(const home of broken.homes){
+      home.parent.add(home.node);
+      home.node.position.copy(home.position);home.node.quaternion.copy(home.quaternion);home.node.scale.copy(home.scale);
+      home.node.visible=true;
+    }
+    for(const pivot of Object.values(broken.pivots))pivot.removeFromParent();
+    ship.broken=null;ship.root.rotation.z=0;
+  }
+  function startFinale(ship,at){
+    if(finale)return;
+    outcome='finale';preloadGalleon();
+    const toward=Math.atan2(player.x-ship.x,player.z-ship.z);
+    Object.assign(cinema,{x:ship.x,y:waveAt(ship.x,ship.z),z:ship.z,angle:toward+.9,radius:34,height:7.5,look:3.2});
+    cinemaOn=true;
+    finale={ship,t:0,since:0,bursts:0,parts:null};
+    explode(at,1);
+  }
+  function finishFinale(){
+    const ship=finale.ship;
+    unbreak(ship);ship.root.visible=false;
+    finale=null;cinemaOn=false;outcome='won';
+  }
+  function skipFinale(){
+    if(finale&&finale.t>1.5)finishFinale();
+  }
+  // t 用真实时间（镜头、节奏），dt 用放慢后的游戏时间（碎片和船体的运动）。
+  function stepFinale(dt,realDt){
+    const f=finale,ship=f.ship;
+    f.t+=realDt;
+    cinema.y=waveAt(ship.x,ship.z);
+    cinema.angle+=realDt*.17;
+    cinema.radius=THREE.MathUtils.lerp(cinema.radius,24,1-Math.exp(-realDt*.42));
+    cinema.height=THREE.MathUtils.lerp(cinema.height,5.2,1-Math.exp(-realDt*.3));
+    cinema.look=THREE.MathUtils.lerp(cinema.look,1.2,1-Math.exp(-realDt*.35));
+    ship.root.position.y=cinema.y;
+    // 镜头飞到位之后，慢放里再炸几下（火药库殉爆），然后船体断开。
+    if(f.t>1.3&&f.bursts<3&&f.t>1.3+f.bursts*.62){explode(hullPoint(ship,[6,-5,1.5][f.bursts]),.8);f.bursts++;}
+    if(!f.parts&&f.t>3.2){breakShip(ship);explode(hullPoint(ship,0),1.5);}
+    if(!f.parts)return;
+    f.since+=dt;
+    const {pivots,scale,masts}=f.parts,g=f.since;
+    // 船艏前倾、沉得快；船艉先微微翘起再跟着沉；主桅留在水面上久一点。
+    pivots.bow.position.z-=dt*.5/scale;pivots.bow.position.y-=dt*(.55+.5*g)/scale;
+    pivots.bow.rotation.x-=dt*.1;pivots.bow.rotation.z+=dt*.03;
+    pivots.stern.position.z+=dt*.2/scale;pivots.stern.position.y-=dt*(.3+.36*g)/scale;
+    pivots.stern.rotation.x+=dt*.045;pivots.stern.rotation.z-=dt*.035;
+    pivots.mid.position.y-=dt*(.16+.22*g)/scale;pivots.mid.rotation.z+=dt*.02;
+    for(const m of masts){
+      if(m.angle>=m.limit)continue;
+      const step=Math.min(dt*Math.abs(m.rate),m.limit-m.angle);
+      m.angle+=step;
+      if(m.axis==='x')m.mast.rotateX(Math.sign(m.rate)*step);else m.mast.rotateZ(step);
+    }
+    f.parts.foam+=dt;
+    if(f.parts.foam>.32){
+      f.parts.foam=0;
+      for(const [pivot,z] of [[pivots.bow,-7],[pivots.stern,7],[pivots.mid,0]]){
+        const at=pivot.localToWorld(new THREE.Vector3(0,0,z));
+        at.y=waveAt(at.x,at.z)+.1;
+        fx.emit('foam',at,new THREE.Vector3((Math.random()-.5)*1.6,1.8+Math.random()*2.2,(Math.random()-.5)*1.6),.9+Math.random()*.6,.3+Math.random()*.3);
+      }
+    }
+    if(f.t>8.6)finishFinale();
+  }
   function restore(ship){
-    restoreHull(ship);
+    unbreak(ship);restoreHull(ship);
     Object.assign(ship,{hull:100,rig:100,crew:100,sailTime:ship===player?poses[0]:poses[2],sink:0,burning:0,dx:0,dz:0,
       turnRate:0,rollRate:0,shotCount:0,nextAmmo:0,lastBreachHull:100,avoidUntil:0});
     ship.root.visible=true;
@@ -217,7 +401,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     finishWarmup();
     fleet.length=1;healthBars.length=0;health.replaceChildren();
     health.dataset.level=String(level+1);
-    for(const ship of enemies){restoreHull(ship);ship.root.removeFromParent();pool[ship.index].push(ship);}
+    for(const ship of enemies){unbreak(ship);restoreHull(ship);ship.root.rotation.z=0;ship.root.removeFromParent();pool[ship.index].push(ship);}
     enemies.length=0;
     waves[level].forEach((kind,i)=>{
       const ship=takeShip(kind),root=ship.root;
@@ -253,7 +437,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
   }
   function reset(){
     if(outcome==='loading')return;
-    time=0;tick=0;sail=0;ammo=0;outcome='running';aim=null;previousHUD='';prepared=false;
+    time=0;tick=0;sail=0;ammo=0;outcome='running';aim=null;previousHUD='';prepared=false;finale=null;cinemaOn=false;
     Object.assign(counters,{volleys:0,hits:0,misses:0,enemyShots:0,enemyHits:0,enemyMisses:0,earlyEnemyShots:0,nearMisses:0,rams:0,ramSinks:0});
     recentRams.clear();
     stopEffects();restore(player);buildFleet();controls();
@@ -487,22 +671,43 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     }
     return closest;
   }
+  const lockMark=document.querySelector('#battle-lock');
+  function markLock(target){
+    if(!lockMark)return;
+    projected.set(target.x,target.root.position.y+2.2,target.z).project(camera);
+    const visible=projected.z>-1&&projected.z<1;
+    lockMark.hidden=!visible;
+    if(visible){lockMark.style.left=((projected.x+1)/2*innerWidth)+'px';lockMark.style.top=((1-projected.y)/2*innerHeight)+'px';}
+  }
   function bonusAim(){
     // 现代舰炮初速高、弹道平直；机枪更平。提前量按各自的飞行时间算。
-    const deck=activePrize?.id==='deckgun';
+    const deck=activePrize?.id==='deckgun',range=deck?225:148;
+    const gun=activePrize?.id==='machinegun'||deck;
     const leadFor=distance=>deck?.18+distance/190:Math.max(.12,distance/158)*.85;
     const lock=target=>{
       const at=target.root.position.clone();
       const distance=Math.hypot(at.x-player.x,at.z-player.z);
       return at.add(new THREE.Vector3(target.dx*leadFor(distance),1.22,target.dz*leadFor(distance)));
     };
-    if(aim?.target?.hull)return lock(aim.target);
-    if(!aim){
-      // 准星指向天空或没有有效落点时，自动锁定射程内最近的敌舰（不限方向）。
-      const enemy=nearestEnemy(player.root.position);
-      if(enemy?.hull&&Math.hypot(enemy.x-player.x,enemy.z-player.z)<(deck?225:148))return lock(enemy);
-      return null;
+    if(gun){
+      if(aim?.target?.hull){markLock(aim.target);return lock(aim.target);}
+      // 准星没压在敌舰上时，自动锁定射程内离准星最近的那艘（都在镜头外就取最近的）；
+      // 射程内没有敌舰，才打准星指的那片海面。
+      let best=null,bestScore=Infinity;
+      camera.updateMatrixWorld();
+      for(const enemy of enemies){
+        if(!enemy.hull)continue;
+        const distance=Math.hypot(enemy.x-player.x,enemy.z-player.z);
+        if(distance>range)continue;
+        projected.set(enemy.x,enemy.root.position.y+2.2,enemy.z).project(camera);
+        const offscreen=projected.z<-1||projected.z>1;
+        const score=offscreen?4+distance/range:Math.hypot((pointer.x-projected.x)*camera.aspect,pointer.y-projected.y);
+        if(score<bestScore){best=enemy;bestScore=score;}
+      }
+      if(best){markLock(best);return lock(best);}
     }
+    if(lockMark)lockMark.hidden=true;
+    if(!aim)return null;
     const at=aim.at.clone();at.y=waveAt(at.x,at.z)+.16;return at;
   }
   function launchBonusGun(origin,at,deck,barrelLength){
@@ -624,6 +829,8 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
       if(!target.hull){
         target.sink=.01;
         fx.emit('fire',end,new THREE.Vector3(0,2,0),.86,2);
+        // 最后一艘敌舰在这一下被击沉：进入特写，不直接跳到抽奖。
+        if(target!==player&&outcome==='running'&&enemies.every(ship=>!ship.hull))startFinale(target,end);
       }
     }
   }
@@ -685,6 +892,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     return moveShip(player,desiredX,desiredZ,desiredYaw,dt);
   }
   function updateEnemy(enemy,dt,wave,move){
+    if(enemy===finale?.ship)return;
     if(!enemy.hull){
       if(enemy.sink>0){
         enemy.sink+=dt;
@@ -756,6 +964,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
       harbor:'已回港 · 舰体、帆装和船员已恢复',
       loading:'正在准备下一关',
       complete:'舰队战役完成',
+      finale:'最后一击 · 敌舰沉没',
       lost:'己方舰沉没'
     };
     const approaching=enemies.every(ship=>Math.hypot(ship.x-player.x,ship.z-player.z)>108);
@@ -773,6 +982,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
         cooldown>0?'冷却 '+cooldown.toFixed(1)+' 秒':'待装弹';
       status[i].textContent=(i?'右舷 ':'左舷 ')+label;
     });
+    reticle.hidden=outcome==='finale';
     reticle.dataset.ready=String(Boolean(outcome==='running'&&aim?.clear&&player.guns[aim.side].loaded>=0));
     reticle.dataset.limited=String(Boolean(outcome==='running'&&aim&&!aim.clear&&player.guns[aim.side].loaded>=0));
     const showingPrize=activePrize&&activePrize.id!=='none';
@@ -789,8 +999,9 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
       loaded:player.guns.map(gun=>gun.loaded),aim:aim?.target?.id??0,clear:!!aim?.clear,
       prize:activePrize?.id??'',nextPrize:pendingPrize?.id??'',specials:bonus.count});
   }
-  function update({dt,x,z,yaw,wave,speed,target,throttle,brake,specialHeld=false,rain=0,roughness=0,night=0}){
+  function update({dt,realDt=dt,x,z,yaw,wave,speed,target,throttle,brake,specialHeld=false,rain=0,roughness=0,night=0}){
     if(dt<=0)return;
+    if(finale)stepFinale(dt,realDt);
     if(!prepared&&time>3&&(outcome==='running'||outcome==='harbor')){prepared=true;prepareNextWave();}
     if(warmup){
       if(warmup.index<warmup.meshes.length){
@@ -830,11 +1041,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     }
     if(outcome==='running'){
       if(!player.hull)outcome='lost';
-      else if(enemies.every(s=>!s.hull)){
-        outcome='won';
-        preloadGalleon();
-        openPrizes(level+1,level===waves.length-1);
-      }
+      else if(enemies.every(s=>!s.hull)){outcome='won';preloadGalleon();}
     }
     if(Math.floor(time*7)!==Math.floor((time-dt)*7)){
       for(const ship of [player,...enemies]){
@@ -868,6 +1075,30 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     activePrize={id:prizeParam,weapon:true,name};bonus.equip(prizeParam);
   }
   reset();
-  return {update,key,reset,drawMap,adjustSpeed,movePlayer,advance:()=>action.click(),enterHarbor,get active(){return outcome==='running';},
-    get shake(){return shake;},get locked(){return outcome!=='running'&&outcome!=='lost';}};
+  // 调试（?debug）：直接击沉全部敌舰，最后一艘走正常的命中流程，用来验证最后一击特写。
+  function debugSink(){
+    if(outcome!=='running'||!enemies.length)return;
+    const last=enemies.at(-1);
+    for(const ship of enemies)if(ship!==last){ship.hull=0;ship.sink=.01;}
+    damage({from:player,origin:player.root.position.clone(),type:{field:'hull',name:'鱼雷'},amount:400},last,hullPoint(last,0,1.6));
+  }
+  // 调试（?debug）：把舰队场景树的状态写成 JSON，用来确认被击沉的船已经复原。
+  function debugFleet(){
+    return JSON.stringify(fleet.map(ship=>{
+      let meshes=0,hidden=0;
+      ship.root.traverse(node=>{if(node.isMesh){meshes++;if(!node.visible)hidden++;}});
+      return {index:ship.index,hull:Math.round(ship.hull),visible:ship.root.visible,broken:!!ship.broken,
+        tilt:+ship.root.rotation.z.toFixed(3),meshes,hidden};
+    }));
+  }
+  return {update,key,reset,drawMap,adjustSpeed,movePlayer,advance:()=>action.click(),enterHarbor,skipFinale,debugSink,debugFleet,get active(){return outcome==='running';},
+    get shake(){return shake;},get locked(){return outcome!=='running'&&outcome!=='lost';},
+    get waiting(){return outcome==='harbor'||outcome==='complete';},get won(){return outcome==='won';},
+    get finale(){return finale;},get cinema(){return cinemaOn?cinema:null;},
+    // 特写期间先把时间几乎定住，等镜头飞到位；再慢放爆炸；船体断开后恢复正常速度看它沉没。
+    get timeScale(){
+      if(!finale)return 1;
+      const t=finale.t;
+      return t<.9?.03:t<1.2?THREE.MathUtils.lerp(.03,.2,(t-.9)/.3):t<3.2?.2:t<4.2?THREE.MathUtils.lerp(.2,1,(t-3.2)):1;
+    }};
 }

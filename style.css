@@ -50,6 +50,8 @@ aside{width:auto;min-width:125px}#map{position:fixed;right:26px;bottom:86px;z-in
 #battle-reticle{position:fixed;z-index:1;left:58%;top:46%;width:21px;height:21px;transform:translate(-50%,-50%);border:1px solid #ffe2beae;border-radius:50%;box-shadow:0 0 5px #122b33;pointer-events:none}
 #battle-reticle[data-ready=true]{border-color:#b4ffd4;box-shadow:0 0 6px #9defbf}
 #battle-reticle[data-limited=true]{border-color:#ffbe74}
+#battle-lock{position:fixed;z-index:1;width:34px;height:34px;transform:translate(-50%,-50%) rotate(45deg);border:1px dashed #ffd27a;border-radius:3px;box-shadow:0 0 6px #122b33;pointer-events:none}
+#battle-lock[hidden]{display:none}
 #hit-flash{position:fixed;inset:0;z-index:1;opacity:0;pointer-events:none;background:radial-gradient(ellipse at center,rgba(255,70,30,0) 38%,rgba(205,30,12,.34) 74%,rgba(150,14,6,.66) 100%)}
-.starting>#battle-panel,.starting>#battle-reticle,.starting>#battle-views,.starting>#battle-settings,.starting>#map-toggle,.starting>#battle-message{visibility:hidden}
+.starting>#battle-panel,.starting>#battle-reticle,.starting>#battle-lock,.starting>#battle-views,.starting>#battle-settings,.starting>#map-toggle,.starting>#battle-message{visibility:hidden}
 @media(max-width:590px){#battle-settings,#battle-views{left:15px}#battle-mode #map:not([hidden]){display:block}#map-toggle:not([hidden]){bottom:60px;right:9px}#battle-mode #map{bottom:94px;right:12px}#battle-panel{gap:4px;flex-wrap:wrap;justify-content:center}#battle-panel [data-gun]{min-width:0;white-space:nowrap}#battle-message{top:173px}}
