@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { abs, float, positionLocal, sin, uniform } from 'three/tsl';
 
-const cutMaterial=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,side:THREE.DoubleSide});
+export const cutMaterial=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,side:THREE.DoubleSide});
 const damageRay=new THREE.Raycaster();
 const newWood=new THREE.Color('#c79257'),burnedWood=new THREE.Color('#5c3526'),inside=new THREE.Color('#1e1817');
 const count=14,maxHoles=7;
 
-function setup(ship){
+export function prepareHull(ship){
   // 敌舰的节点名带序号后缀（如 Hull_planking002），用前缀匹配。
   let planks=null;
   ship.root.traverse(node=>{if(!planks&&node.name.startsWith('Hull_planking'))planks=node;});
@@ -22,19 +22,18 @@ function setup(ship){
       .add(sin(d.y.mul(27).add(d.z.mul(23))).mul(.073));
     mask=mask.and(abs(d.x).greaterThan(.74).or(edge.greaterThan(cut.w)));
   }
-  const materials=meshes.map(mesh=>{
+  for(const mesh of meshes){
     // 克隆原材质，保留木纹/帆布等自定义节点，只叠加破口遮罩。
-    const original=mesh.material,material=original.clone();
+    const material=mesh.material.clone();
     material.maskNode=mask;
     mesh.material=material;
-    return {mesh,original,material};
-  });
-  return {meshes,cuts,materials,marks:[]};
+  }
+  return {meshes,cuts,marks:[]};
 }
 
 export function markHull(ship,at,source,amount){
   ship.root.updateWorldMatrix(true,true);
-  const damage=ship.hullDamage??=setup(ship);
+  const damage=ship.hullDamage;
   if(!damage||damage.marks.length>=maxHoles)return;
   const frame=damage.meshes[0];
   const origin=frame.worldToLocal(source.clone());
@@ -82,6 +81,6 @@ export function restoreHull(ship){
   const damage=ship.hullDamage;
   if(!damage)return;
   for(const mark of damage.marks){mark.removeFromParent();mark.geometry.dispose();}
-  for(const {mesh,original,material} of damage.materials){mesh.material=original;material.dispose();}
-  ship.hullDamage=null;
+  damage.marks.length=0;
+  for(const cut of damage.cuts)cut.value.set(50,50,50,0);
 }

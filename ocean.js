@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { atan, color, cos, exp, float, fwidth, mix, modelPosition, normalize, positionLocal, reflector, sin, smoothstep, texture, uniform, varying, vec2, vec3 } from 'three/tsl';
+import { Fn, If, atan, color, cos, exp, float, fwidth, mix, modelPosition, normalize, positionLocal, reflector, sin, smoothstep, texture, uniform, varying, vec2, vec3 } from 'three/tsl';
 
 import { surfaceNoise as mx_noise_float, surfaceNoise3 as mx_noise_vec3 } from './surface-noise.js';
 import { beachWash,rockWash } from './wash.js';
@@ -75,7 +75,7 @@ export function seabedColor(sand,time,wet){
     .add(color('#e2d4a2').mul(bands.mul(inBay).mul(float(1).sub(wet)).mul(.18)));
 }
 
-export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,moon,solarClear},outerDepth) {
+export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,moon,solarClear},outerDepth,sailing=false) {
   const outerBounds=uniform(outerDepth.bounds);
   const clock = uniform(0), flash = uniform(0), weather=uniform(0), amplitudeScale=uniform(.43), wet=uniform(0);
   const hull=uniform(new THREE.Vector4());
@@ -129,12 +129,12 @@ export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,mo
   const underHull=meshPosition.xz.sub(hull.xy);
   const ahead=underHull.dot(hull.zw);
   const across=underHull.dot(vec2(hull.w,hull.z.negate()));
-  const along=smoothstep(-4.1,3.7,ahead);
-  const fan=float(1).sub(along);
-  const ridge=mix(.19,2.58,fan).add(hullWash.x.mul(.22).mul(fan));
+  // The frigate flares quickly at the bow, then carries its beam aft.
+  const fan=sailing?float(1).sub(smoothstep(-1,9.8,ahead)).sqrt():float(1).sub(smoothstep(-4.1,3.7,ahead));
+  const ridge=mix(sailing?.58:.19,sailing?3.02:2.58,fan).add(hullWash.x.mul(.22).mul(fan));
   const widthWash=mix(.72,1.46,fan);
   const crossWash=across.abs().sub(ridge).div(widthWash);
-  const envelopeWash=smoothstep(-4.5,-1.4,ahead).mul(float(1).sub(smoothstep(2.84,4.35,ahead)));
+  const envelopeWash=sailing?smoothstep(-9,-1,ahead).mul(float(1).sub(smoothstep(8,10,ahead))):smoothstep(-4.5,-1.4,ahead).mul(float(1).sub(smoothstep(2.84,4.35,ahead)));
   const crestEnergy=mix(hullWash.z,hullWash.w,smoothstep(-.36,.36,across));
   const strengthWash=hullWash.x.mul(.23).add(hullWash.y.mul(.44)).add(crestEnergy.mul(.31));
   const push=exp(crossWash.pow(2).negate()).mul(envelopeWash);
@@ -174,12 +174,18 @@ export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,mo
   const halfDirection=normalize(sun.add(ray));
   const spec=normal.dot(halfDirection).clamp(0,1);
   const shallow = float(1).sub(smoothstep(.99,1.72,r)).mul(smoothstep(-25,11,p.y));
-  const bottom=mx_noise_float(vec3(p.mul(.24),.8));
   const solarVisibility=smoothstep(.001,.036,sun.y);
   const sunlight=solarClear.mul(float(1).sub(night)).mul(solarVisibility);
-  const cellLight=mx_noise_float(vec3(p.x.mul(1.61).add(bottom.mul(2.4)).sub(clock.mul(.22)),p.y.mul(1.96).add(bottom.mul(1.8)),1.31));
-  const caustic=float(1).sub(smoothstep(.018,.14,cellLight.abs())).mul(smoothstep(-.21,.34,bottom));
-  const sandy=mix(color('#21685d'),color('#70a892'),bottom.mul(.54).add(.52)).add(color('#dad6a7').mul(caustic.mul(shallow).mul(sunlight).mul(.093)));
+  const sandy=Fn(()=>{
+    const result=vec3(0).toVar();
+    If(shallow.greaterThan(0),()=>{
+      const bottom=mx_noise_float(vec3(p.mul(.24),.8));
+      const cellLight=mx_noise_float(vec3(p.x.mul(1.61).add(bottom.mul(2.4)).sub(clock.mul(.22)),p.y.mul(1.96).add(bottom.mul(1.8)),1.31));
+      const caustic=float(1).sub(smoothstep(.018,.14,cellLight.abs())).mul(smoothstep(-.21,.34,bottom));
+      result.assign(mix(color('#21685d'),color('#70a892'),bottom.mul(.54).add(.52)).add(color('#dad6a7').mul(caustic.mul(shallow).mul(sunlight).mul(.093))));
+    });
+    return result;
+  })();
   const mirror=reflector({resolutionScale:.50,bounces:false,samples:0,generateMipmaps:true});
   mirror.target.rotation.x=-Math.PI/2;
   const nearHorizon=float(1).sub(smoothstep(.035,.27,ray.y.abs()));
@@ -230,7 +236,11 @@ export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,mo
   const sunSheen=spec.pow(22).mul(sunlitSurface).mul(sunPath).mul(.13);
   const sunsetPath=sunPath.pow(4).mul(mix(.19,.86,spec.pow(28))).mul(sunlitSurface).mul(dusk);
   const slopeLight=n0.dot(vec2(.46,-.36)).clamp(-.33,.33).add(1);
+  // Light transmitted through the thin crest is strongest looking into the sun.
+  const transmissionGlow=smoothstep(.08,.95,h).mul(smoothstep(.012,.16,bend))
+    .mul(sunlight).mul(sunPath.mul(.72).add(.28)).mul(float(1).sub(fresnel));
   const lit=mix(neutral.mul(slopeLight),reflected.mul(.93),reflection)
+    .add(vec3(.013,.145,.121).mul(transmissionGlow))
     .add(mix(color('#fff0c7'),color('#ff993f'),dusk).mul(sunScintillation.add(sunSheen)))
     .add(color('#ff8e28').mul(sunsetPath.mul(1.45)))
     .add(color('#b5d8ff').mul(moonGlitter.mul(.27)))
@@ -254,14 +264,23 @@ export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,mo
   const hullDelta=p.sub(hull.xy);
   const longitudinal=hullDelta.dot(hull.zw);
   const transverse=hullDelta.dot(vec2(hull.w,hull.z.negate()));
-  const beam=mix(1.30,.45,smoothstep(.15,3.3,longitudinal));
-  const hullDistance=vec2(transverse.div(beam),longitudinal.div(3.15)).length();
+  const beam=sailing?mix(2.24,.82,smoothstep(3,9.4,longitudinal)):mix(1.30,.45,smoothstep(.15,3.3,longitudinal));
+  const hullDistance=vec2(transverse.div(beam),longitudinal.div(sailing?9.38:3.15)).length();
   const hullShade=float(1).sub(smoothstep(.62,1.52,hullDistance));
   const pierDistance=p.sub(vec2(14.6,5.35)).abs().sub(vec2(2.92,5.38)).max(0).length();
   const pierShade=float(1).sub(smoothstep(.04,1.27,pierDistance));
   const contact=hullShade.max(pierShade).mul(mix(.60,.38,wet));
   const beachRadius=vec2(p.x.div(islandWidth),p.y.sub(islandZ).div(islandDepth)).length();
-  const wash=beachWash(p,beachRadius,clock,wet);
+  // Outside the swash envelope both masks are exactly zero.
+  const beach=Fn(()=>{
+    const result=vec2(0).toVar();
+    If(p.y.greaterThan(-12).and(beachRadius.lessThan(1.5)),()=>{
+      const wash=beachWash(p,beachRadius,clock,wet);
+      result.assign(vec2(wash.covered,wash.foam));
+    });
+    return result;
+  })();
+  const wash={covered:beach.x,foam:beach.y};
   // Foam at the moving intersection is strongest over shallow rock. Its broken wake extends into deeper water.
   const seaCoordinates=vec2(p.x.sub(bounds.left).div(bounds.right-bounds.left),p.y.sub(bounds.far).div(bounds.near-bounds.far));
   const sampleEdge=seaCoordinates.min(float(1).sub(seaCoordinates));
@@ -272,7 +291,15 @@ export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,mo
   const nearOuter=outerBounds.w.mul(smoothstep(.01,.055,outerEdge.x.min(outerEdge.y))).toVar();
   const ground=mix(mainGround,texture(outerDepth.map,outerUV.clamp(0,1)).r,nearOuter);
   const depth=h.sub(ground);
-  const rockSurf=rockWash(p,clock,wet);
+  const spray=Fn(()=>{
+    const result=vec3(0).toVar();
+    If(depth.lessThan(7.3).and(r.lessThan(1.24).or(nearOuter.greaterThan(0))),()=>{
+      const surf=rockWash(p,clock,wet);
+      result.assign(vec3(surf.churn,surf.flakes,surf.runup));
+    });
+    return result;
+  })();
+  const rockSurf={coast:float(1).sub(smoothstep(-11,-1,p.y)),churn:spray.x,flakes:spray.y,runup:spray.z};
   const apron=float(1).sub(smoothstep(1.055,1.24,r));
   const rockyCoast=rockSurf.coast.mul(apron).max(nearOuter);
   const foot=rockyCoast.mul(float(1).sub(smoothstep(.27,3.7,depth.add(swellNoise.mul(.44)))));
@@ -284,10 +311,19 @@ export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,mo
     .mul(rockSurf.runup.mul(.72).add(.28)).add(backflow.mul(rockSurf.flakes.mul(.20))).mul(force).clamp(0,.83);
   const aerated=mix(lit,color('#2b7b7b'),backflow.mul(force).mul(.47));
   const seaFoam=mix(aerated,crestTint,white.mul(mix(.53,1,film)));
-  const churnHull=mx_noise_float(vec3(boatAhead.mul(4.45).add(clock.mul(5.6)),boatCross.mul(3.8).add(swellNoise.mul(.9)),3.21));
-  const hullFoam=boatRise.mul(smoothstep(-.20,.58,churnHull.add(chop.mul(.58))))
-    .mul(smoothstep(.029,.43,hullWash.x.mul(.49).add(hullWash.y.mul(.67))))
-    .mul(smoothstep(-3.7,.24,boatAhead)).mul(.72);
+  // Only shade spray on the displaced strip, keeping the open sea free of extra noise samples.
+  const hullFoam=Fn(()=>{
+    const result=float(0).toVar();
+    If(boatRise.greaterThan(.001).and(hullWash.x.greaterThan(.001)),()=>{
+      const churn=mx_noise_float(vec3(boatAhead.mul(4.45).add(clock.mul(5.6)),boatCross.mul(3.8).add(swellNoise.mul(.9)),3.21));
+      const bubbles=sailing?mx_noise_float(vec3(p.x.mul(18).add(holes),p.y.mul(21).add(chop),clock.mul(.8))):float(0);
+      const whiteWater=smoothstep(-.20,.58,churn.add(chop.mul(.58)).add(bubbles.mul(.86)));
+      result.assign(boatRise.mul(whiteWater)
+        .mul(smoothstep(.029,.43,hullWash.x.mul(.49).add(hullWash.y.mul(.67))))
+        .mul(smoothstep(sailing?-7:-3.7,.24,boatAhead)).mul(sailing?.90:.72));
+    });
+    return result;
+  })();
   const swashColor=mix(mix(seaFoam,color('#5e9584'),wash.covered.mul(.19)),mix(color('#dbe9e2'),color('#536578'),night),wash.foam.max(rockFoam).max(hullFoam));
   const nearby=swashColor.mul(float(1).sub(contact)).mul(flash.mul(.75).add(1));
   // Use exactly the same sky radiance at a given viewing direction on both sides of the horizon.
@@ -321,7 +357,9 @@ export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,mo
   const floorMaterial=new THREE.MeshBasicNodeMaterial({transparent:true,depthWrite:false});
   floorMaterial.colorNode=seabedColor(positionLocal.xz,clock,wet);
   floorMaterial.opacityNode=float(1).sub(smoothstep(1.44,1.94,coastNode(positionLocal.x,positionLocal.z)));
-  const seabed=new THREE.Mesh(new THREE.PlaneGeometry(560,560).rotateX(-Math.PI/2),floorMaterial);
+  // The bottom is fully transparent beyond 1.94 times the maximum coast radius.
+  const seabed=new THREE.Mesh(new THREE.PlaneGeometry(islandWidth*4.6,islandDepth*4.6)
+    .rotateX(-Math.PI/2).translate(0,0,islandZ),floorMaterial);
   seabed.position.y=-2.65;seabed.renderOrder=.3;
   return {mesh,followCamera,hull,hullWash,breaker,reflectionSource:mirror,mirror:mirror.target,bottom:seabed,clock,flash,eye,weather,amplitude:amplitudeScale,wet};
 }

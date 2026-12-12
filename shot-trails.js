@@ -55,5 +55,6 @@ export function createShotTrails(scene,camera,gravity){
     }
     positions.needsUpdate=colors.needsUpdate=true;
   }
+  release({trail:acquire()});
   return {draw,release};
 }

@@ -6,7 +6,13 @@ aside{width:auto;min-width:125px}#map{position:fixed;right:26px;bottom:86px;z-in
 #loading[hidden]{display:none}
 #loading h2{font:500 34px Georgia,"Songti SC",serif;letter-spacing:.16em;margin:0 0 14px}
 #loading p{min-height:1.6em;letter-spacing:.08em}
-#loading progress{width:min(220px,65vw);height:6px;accent-color:#b7d7cf}
+.loading-track{position:relative;overflow:hidden;width:min(330px,76vw);margin:auto;border-radius:4px}
+#loading progress{display:block;appearance:none;width:100%;height:5px;border:none;accent-color:#96e5d4}
+#loading progress::-webkit-progress-bar{background:#ffffff24}
+#loading progress::-webkit-progress-value{background:#96e5d4;transition:width .25s}
+.loading-track:has(progress:not([hidden]))::after{content:"";position:absolute;inset:0;width:35%;background:linear-gradient(90deg,transparent,#fff9,transparent);animation:sea-load 1.65s linear infinite}
+@keyframes sea-load{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
+#loading-hint{font-size:13px;min-height:2em;color:#d2e6e6}
 #loading-detail{font-size:12px;min-height:2.2em;padding:0 9px;color:#c1d7d5;font-variant-numeric:tabular-nums}
 #loading-actions{display:flex;justify-content:center;align-items:center;gap:12px;min-height:32px}
 #loading-actions button,#loading-actions a{font-size:12px;color:#dff0ef}

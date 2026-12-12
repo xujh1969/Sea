@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from './vendor/examples/jsm/utils/BufferGeometryUtils.js';
 import { surfaceNoise as mx_noise_float } from './surface-noise.js';
 import { projectedSurface } from './materials.js';
 import { bumpMap, color, float, fwidth, mix, normalView, positionWorld, positionLocal, sin, smoothstep, uniform, vec3 } from 'three/tsl';
@@ -65,6 +66,13 @@ export function createDock(scene,woodMaps){
     const z=-7.35+i*.22;
     const height=1.56+(1-i/13)*.52;
     block(dock,wood,3.05,.115,.213,0,height,z);
+  }
+  // Static fittings share world-space textures. Keep the planks and screws instanced.
+  for(const material of [wood,iron,rubber]){
+    const parts=dock.children.filter(m=>!m.isInstancedMesh&&m.material===material);
+    const merged=mergeGeometries(parts.map(m=>m.geometry.translate(...m.position)));
+    dock.remove(...parts);
+    dock.add(new THREE.Mesh(merged,material));
   }
 }
 

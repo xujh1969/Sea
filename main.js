@@ -2,29 +2,29 @@ import * as THREE from 'three';
 import { attribute, mix, pmremTexture, smoothstep, uniform, vec3 } from 'three/tsl';
 import { GLTFLoader } from './vendor/examples/jsm/loaders/GLTFLoader.js';
 import { coast, coastShape, createOcean, islandZ, islandWidth, islandDepth, lighthouse, shelter, waterY } from './ocean.js';
-import { createCoast, createSky } from './scene.js?v=51-release';
+import { createCoast, createSky } from './scene.js?v=54-sky';
 import { HDRLoader } from './vendor/examples/jsm/loaders/HDRLoader.js';
 import { daylightAt,daylightYaw,secondsAtHour,solarCloudLimits,sunDirection,sunriseStart } from './lighting.js?v=2-start-time';
-import { refineBoat } from './details.js';
-import { groundCoverLayer, loadEnvironment } from './environment.js?v=9-release';
+import { refineBoat } from './details.js?v=2';
+import { groundCoverLayer, loadEnvironment } from './environment.js?v=10';
 import { loadSurface } from './materials.js';
 import { createWhitecaps } from './whitecaps.js';
 import { breakerSurfaceLayer, createHeroWave } from './hero-wave.js';
 import { createWake } from './wake.js';
-import { createBowWater } from './bow.js';
+import { createBowWater } from './bow.js?v=3';
 import { createCoastalSpray,createRainRipples } from './surf.js?v=53-shrubs';
 import { createSeaLife, waterLifeLayer } from './life.js';
 import { createMarineAudio } from './audio.js?v=14-cannon';
 import { contactsOuterIsland, createOuterDepth, createOuterIslands, islandLanternSite, islandOutline, outerElevationAt, outerIslands } from './islands.js?v=56-strata';
 import { createReefSplats } from './reef-splats.js?v=54-splats';
-import { createPost } from './post.js?v=5-cinematic';
-import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=38';
+import { createPost } from './post.js?v=8';
+import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=50';
 const $=s=>document.querySelector(s);
 const notice=$('#notice'), loading=$('#loading');
 const loadingStep=$('#loading-step'), loadingProgress=$('#loading-progress');
 const loadingDetail=$('#loading-detail'),loadingRenderer=$('#loading-renderer'),loadingTip=$('#loading-tip');
 const loadingStarted=performance.now();
-let loadingPhase=1,tipIndex=-1;
+let tipIndex=-1;
 const renderChoice=new URL(location.href);
 if(renderChoice.searchParams.has('webgpu')){
   renderChoice.searchParams.delete('webgpu');
@@ -38,16 +38,16 @@ const loadingTimer=setInterval(updateLoadingDetail,1000);
 function updateLoadingDetail(){
   const seconds=Math.floor((performance.now()-loadingStarted)/1000);
   if(seconds>=8)loadingRenderer.hidden=false;
-  if(tipIndex>=0)return;
-  const phase=loadingPhase===1?'阶段 1 / 3 · 读取资源':loadingPhase===2?'阶段 2 / 3 · 生成群岛':'阶段 3 / 3 · 准备首帧画面';
-  loadingDetail.textContent=phase+' · 已用 '+seconds+' 秒';
+  loadingDetail.textContent=loadingProgress.hidden?'':loadingProgress.value+'% · 已用 '+seconds+' 秒';
 }
-function showLoading(text,step){
+function showLoading(text,percent){
   loadingStep.textContent=text;
-  if(step)loadingPhase=step;
-  if(loadingPhase===3)loadingProgress.removeAttribute('value');
-  else loadingProgress.value=loadingPhase;
+  if(percent!==undefined)loadingProgress.value=percent;
   updateLoadingDetail();
+}
+async function loadingStage(text,percent){
+  showLoading(text,percent);
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 }
 const params=new URLSearchParams(location.search);
 const inBattle=params.has('battle'), modeLink=$('#voyage-mode');
@@ -55,7 +55,7 @@ const sailingTips=inBattle?['W / ↑ 加速，S / ↓ 减速。停稳后长按�
   ['W / ↑ 加速，S / ↓ 减速或倒车。','A / D 或左右方向键转舵。','1 / 2 / 3 切换视角，R 回到码头。'];
 loadingTip.onclick=()=>{
   tipIndex=(tipIndex+1)%sailingTips.length;
-  loadingDetail.textContent=sailingTips[tipIndex];
+  $('#loading-hint').textContent=sailingTips[tipIndex];
   loadingTip.textContent='下一条操作';
 };
 const modeURL=new URL(location.href);
@@ -88,7 +88,7 @@ try { await start(); }
 catch(error){
   showLoading('场景启动失败，请刷新页面重试');
   clearInterval(loadingTimer);loadingRenderer.hidden=false;
-  loadingProgress.hidden=true;
+  loadingProgress.hidden=true;updateLoadingDetail();
   console.error(error);
 }
 
@@ -130,17 +130,20 @@ async function createRenderer(forcedGL){
 async function start(){
   // Parallelize the network/decode work with graphics device initialization.
   const loader=new THREE.TextureLoader(), skyLoader=new HDRLoader();
-  const loadStorm=()=>skyLoader.loadAsync('./assets/sky-storm.hdr');
-  const [graphics,rock,wood,environment,rockHeight,coastalRelief,dayPhoto,cliffRelief,cliffPhoto,grassPhoto,dayReflection,stormReflection,boatAsset]=await Promise.all([
+  let loaded=0;
+  const [graphics,rock,wood,environment,rockHeight,coastalRelief,dayPhoto,stormPhoto,cliffRelief,cliffPhoto,grassPhoto,dayReflection,stormReflection,boatAsset]=await Promise.all([
     createRenderer(!params.has('webgpu')||params.has('webgl')),loadSurface('ridge'),loadSurface('wood'),loadEnvironment(),
     loader.loadAsync('./assets/ridge-height.jpg'),loader.loadAsync('./assets/napali-relief.png'),
-    skyLoader.loadAsync('./assets/sky-day.hdr'),
+    skyLoader.loadAsync('./assets/sky-day.hdr'),skyLoader.loadAsync('./assets/sky-storm.hdr').catch(()=>null),
     loader.loadAsync('./assets/cliff-contours.png'),loader.loadAsync('./assets/cliff-contours.jpg'),loader.loadAsync('./assets/hillside-grass.jpg'),
     skyLoader.loadAsync('./assets/reflection-day.hdr'),skyLoader.loadAsync('./assets/reflection-storm.hdr'),
     inBattle?loadBattleFleet():new GLTFLoader().loadAsync('./motorboat.glb')
-  ]);
-  showLoading('正在生成群岛与码头',2);
-  await new Promise(requestAnimationFrame);
+  ].map(async (task,_,tasks)=>{
+    const result=await task;
+    showLoading('正在读取场景资源 · '+(++loaded)+' / '+tasks.length,Math.round(loaded/tasks.length*16));
+    return result;
+  }));
+  await loadingStage('正在生成天空、海岸与码头',18);
   const {renderer,singleSample}=graphics;
   renderer.shadowMap.enabled=true;
   renderer.shadowMap.type=THREE.PCFShadowMap;
@@ -179,10 +182,11 @@ async function start(){
   dayPhoto.mapping=THREE.EquirectangularReflectionMapping;
   cliffPhoto.colorSpace=THREE.SRGBColorSpace;cliffPhoto.anisotropy=8;
   grassPhoto.colorSpace=THREE.SRGBColorSpace;grassPhoto.wrapS=grassPhoto.wrapT=THREE.RepeatWrapping;grassPhoto.anisotropy=8;
-  const sky=createSky(scene,dayPhoto,dayPhoto);
-  const {beacon,lamp,shoreTime,stormWet,beamWet,beamPhase,terrainHeight,elevationAt,updateSunShadow}=createCoast(scene,rock,wood,environment,rockHeight,coastalRelief,cliffRelief,cliffPhoto,grassPhoto,sky);
+  const sky=createSky(scene,dayPhoto,stormPhoto??dayPhoto);
+  const {cullPlants,beacon,lamp,shoreTime,stormWet,beamWet,beamPhase,terrainHeight,elevationAt,updateSunShadow}=createCoast(scene,rock,wood,environment,rockHeight,coastalRelief,cliffRelief,cliffPhoto,grassPhoto,sky);
+  await loadingStage('正在构建海面与离岸岛屿',23);
   const outerDepth=createOuterDepth();
-  const ocean=createOcean(terrainHeight,sky,outerDepth);
+  const ocean=createOcean(terrainHeight,sky,outerDepth,inBattle);
   const updateIslands=createOuterIslands(scene,rock,sky);
   const islandLanterns=outerIslands.map(islandLanternSite);
   const reefAngle=4.08, mainReef=coastShape(reefAngle)*1.014;
@@ -198,14 +202,17 @@ async function start(){
   reflectionCamera.layers.disable(breakerSurfaceLayer);
   camera.layers.enable(groundCoverLayer);
   reflectionCamera.layers.disable(groundCoverLayer);
+  await loadingStage('正在准备浪花与海洋生物',28);
   const featuredBreaker=createHeroWave(scene,ocean.reflectionSource,ocean.breaker);
   const whitecaps=createWhitecaps(scene);
+  ocean.bottom.layers.set(waterLifeLayer);
   scene.add(ocean.bottom,ocean.mirror,ocean.mesh);
-  const coastalSpray=createCoastalSpray(scene,elevationAt), rainRipples=createRainRipples(scene), bowWater=createBowWater(scene,ocean.hullWash), wake=createWake(scene);
+  const coastalSpray=createCoastalSpray(scene,elevationAt), rainRipples=createRainRipples(scene), bowWater=createBowWater(scene,ocean.hullWash,inBattle), wake=createWake(scene);
   const seaLife=createSeaLife(scene);
   const sound=createMarineAudio($('#sound'));
   const introCamera=sunrisePreview?new THREE.Vector3(-4,6.3,13):new THREE.Vector3(-5,9,40);
   const introAim=sunrisePreview?new THREE.Vector3(63,3.2,14):new THREE.Vector3(27,5,-18);
+  await loadingStage(inBattle?'正在组装舰队与船帆':'正在组装船体与甲板',32);
   const model=inBattle?boatAsset[0].scene:boatAsset.scene;
   const boatWet=inBattle?uniform(0):refineBoat(model);
   const cloudCover=smoothstep(.12,1.82,sky.weather);
@@ -305,7 +312,7 @@ async function start(){
   rainMaterial.opacityNode=attribute('streakFade','float').mul(rainfall);
   const rain=new THREE.LineSegments(rainGeometry,rainMaterial);
   rain.frustumCulled=false;rain.renderOrder=3;scene.add(rain);
-  const dropSeeds=Array.from({length:drops},()=>[Math.random(),Math.random(),Math.random()]);
+  const dropSeeds=Array.from({length:drops},()=>[Math.random(),Math.random(),Math.random(),Math.random()]);
   reset();
   if(params.has('harbor'))battle?.enterHarbor();
   function drawMap() {
@@ -356,15 +363,49 @@ async function start(){
     }
     return null;
   }
-  showLoading('正在准备海面反射与光影',3);
+  await loadingStage('正在生成海面、天气与船只着色器',36);
+  let reflecting=true;
+  renderer.onCompileBatch=(done,total)=>{
+    const label=reflecting?'正在准备海面倒影':'正在准备场景材质';
+    showLoading(label+' · '+done+' / '+total,(reflecting?36:58)+Math.floor(20*done/total));
+  };
+  renderer.onCompileProgress=(done,total)=>{
+    showLoading('正在编译图形管线 · '+done+' / '+total,(reflecting?56:78)+Math.floor((reflecting?2:12)*done/total));
+  };
   camera.position.copy(introCamera);camera.lookAt(introAim);
   sky.mesh.position.copy(camera.position);
   await new Promise(requestAnimationFrame);
-  await renderer.compileAsync(scene,camera);
-  showLoading('正在渲染首帧海面',3);
-  await new Promise(requestAnimationFrame);
+  // Compile against the actual HDR pass, including off-camera ships and dormant weather.
+  // Keep distant objects in the reflection pass until the final batch finishes.
+  const hidden=[],culled=[];
+  scene.traverse(node=>{
+    if(!node.visible){hidden.push(node);node.visible=true;}
+    if(node.frustumCulled){culled.push(node);node.frustumCulled=false;}
+  });
+  scene.updateMatrixWorld();camera.updateMatrixWorld();
+  // Warm up the mirror separately, otherwise the first wave builds the entire reflected scene synchronously.
+  const mirrorTarget=ocean.reflectionSource.reflector.getRenderTarget(reflectionCamera);
+  const size=renderer.getDrawingBufferSize(new THREE.Vector2());
+  mirrorTarget.setSize(Math.round(size.x*.5),Math.round(size.y*.5));
+  try{
+    ocean.mesh.visible=false;
+    renderer.setRenderTarget(mirrorTarget);
+    await renderer.compileAsync(scene,reflectionCamera);
+    renderer.setRenderTarget(null);
+    ocean.mesh.visible=true;
+    reflecting=false;
+    await loadingStage('正在准备场景材质',58);
+    await (post?post.compile():renderer.compileAsync(scene,camera));
+  }finally{
+    for(const node of hidden)node.visible=false;
+    for(const node of culled)node.frustumCulled=true;
+    delete renderer.onCompileBatch;
+    delete renderer.onCompileProgress;
+  }
+  battle?.finishCompile();
+  await loadingStage('正在准备首帧光照与海面反射',92);
   dayStarted=performance.now()-startSeconds*1000;
-  let last=performance.now(), fpsStart=last, frames=0, slowFrames=0;
+  let last=performance.now(), fpsStart=last, frames=0, slowFrames=0, slowWindows=0;
   document.documentElement.dataset.renderer=renderer.backend.constructor.name;
   // ?debug exposes the scene handles and surfaces WebGPU validation errors on <html data-gpu-error>.
   if(params.has('debug')){
@@ -392,7 +433,10 @@ async function start(){
     if(now-fpsStart>1800){
       const sampled=frames*1000/(now-fpsStart);
       document.documentElement.dataset.fps=sampled.toFixed(1);
-      if(t>4&&sampled<29&&pixelRatio>.78){
+      // A single camera cut or first upload should not reallocate the whole HDR chain.
+      slowWindows=sampled<29?slowWindows+1:0;
+      if(t>4&&slowWindows>=2&&pixelRatio>.78){
+        slowWindows=0;
         pixelRatio=Math.max(.78,pixelRatio-.14);
         renderer.setPixelRatio(pixelRatio);
         renderer.setSize(innerWidth,innerHeight);
@@ -564,19 +608,21 @@ async function start(){
     ocean.hull.value.set(x,z,fx,fz);
     sky.weather.value=cloudAmount; ocean.weather.value=weather; ocean.amplitude.value=amplitude; ocean.wet.value=wet;
     rain.visible=wet>.015; rainfall.value=wet*(.084+storm*.134)*(view===1?.63:1);sky.flash.value=flash;sky.time.value=t;sky.bolt.visible=flash>.26;sky.mesh.position.copy(camera.position);
+    cullPlants(camera);
     ocean.followCamera(camera.position);
     ocean.eye.value.copy(camera.position);ocean.clock.value=t;ocean.flash.value=flash;
     shoreTime.value=t;stormWet.value=wet;boatWet.value=wet;beamWet.value=wet;beamPhase.value=t;beacon.rotation.y=t*.56;
     for(let i=0;rain.visible&&i<drops;i++){
-      const [a,b,c]=dropSeeds[i], k=i*6;
+      const [a,b,c,density]=dropSeeds[i], k=i*6;
       const xx=camera.position.x+((a+t*.081)%1-.5)*46;
       const yy=camera.position.y+((b+10000-t*.57)%1-.41)*22;
       const zz=camera.position.z+((c+t*.027)%1-.5)*46;
       const distance=Math.hypot(xx-camera.position.x,yy-camera.position.y,zz-camera.position.z);
       const depth=THREE.MathUtils.smoothstep(distance,1.1,3.2)*(1-THREE.MathUtils.smoothstep(distance,12,32));
-      const length=(.27+b*.59)*(view===1?.68:1);
-      const weight=depth*(.39+.54*a);
-      rainArray.set([xx,yy,zz,xx-(.15+storm*.30)*length,yy+length,zz-.085*length],k);
+      const length=(.27+b*.59)*(view===1?.68:1)*(.72+storm*.58);
+      const weight=depth*(.39+.54*a)*(1-THREE.MathUtils.smoothstep(density,.46+storm*.54,.55+storm*.54));
+      rainArray[k]=xx;rainArray[k+1]=yy;rainArray[k+2]=zz;
+      rainArray[k+3]=xx-(.15+storm*.30)*length;rainArray[k+4]=yy+length;rainArray[k+5]=zz-.085*length;
       rainFade[i*2]=weight*.29;rainFade[i*2+1]=weight;
     }
     if(rain.visible){
@@ -587,12 +633,12 @@ async function start(){
     whitecaps.draw(t,dt,storm,camera.position,baseWave);
     wake.update({t,x:x-(battle?fx*5:0),z:z-(battle?fz*5:0),speed:forwardSpeed,fx,fz,wave});
     coastalSpray.update({camera,t,wave,x,z,storm});
-    if(!battle)bowWater.update({t,dt,x,z,speed:forwardSpeed,fx,fz,wave,boat,storm});
+    bowWater.update({t,dt,x,z,speed:forwardSpeed,fx,fz,wave,boat,storm});
     battle?.update({dt,realDt,x,z,yaw,wave,speed,target,throttle,brake,specialHeld:keys.has('KeyX'),rain:wet,roughness:storm,night});
     rainRipples.update({t,x,z,wet,wave});
     sound.update({wet,storm,exposure,speed:Math.abs(speed),beat,sailing:inBattle});
     if((hud+=dt)>.12){
-      hud=0;drawMap();
+      hud=0;if(!map.canvas.hidden)drawMap();
       document.documentElement.dataset.islandLod=updateIslands(camera.position);
       outerDepth.update(camera.position);
       document.documentElement.dataset.reefSplats=String(updateReefSplats(camera));
@@ -612,6 +658,8 @@ async function start(){
       document.documentElement.dataset.voyage=[x.toFixed(1),z.toFixed(1),yaw.toFixed(2),stage,sighting?1:0].join(',');
       notice.textContent=battle?(hullBlocked?'船体相抵，转舵或倒船脱离':blocked?'浅滩受阻，长按 S 或 ↓ 倒船脱浅':''):blocked?'船受阻，按住 S 倒车，或用 A / D 转向':sighting?'海豚正在船侧，按 3 观察':elapsed<10?(sunrisePreview&&daylight.morning&&dusk>.18?(sunThroughCloud<.06?'清晨云层遮住了太阳，按 W 或 ↑ 出航':sky.sun.value.y>.003?'太阳正在升起，按 W 或 ↑ 出航':'晨光已现，按 W 或 ↑ 出航'):'按 W 或 ↑ 离开码头，沿虚线驶向灯塔'):mode==='auto'&&stage===3&&wet>.3?'已回到码头，雨势正在减弱':'';
     }
+    sky.updateLight(renderer);
+    if(firstFrame)showLoading('正在合成首帧画面',96);
     // Light shafts march toward whichever body is up: the sun by day, the moon at night.
     if(post){
       const raySource=daylight.night>.5?sky.moon:sky.sun.value;
@@ -637,10 +685,9 @@ async function start(){
       // Release the overlay only after the complete scene has submitted its first frame.
       requestAnimationFrame(()=>{
         clearInterval(loadingTimer);
-        loadingProgress.value=4;
+        loadingProgress.value=100;
         document.body.classList.remove('starting');loading.hidden=true;
         performance.mark('sea-visible');
-        loadStorm().then(sky.setStorm).catch(()=>{});
       });
     }
   });

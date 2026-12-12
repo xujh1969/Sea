@@ -3,7 +3,8 @@ import { attribute, cameraPosition, color, float, instancedBufferAttribute, mix,
 
 import { surfaceNoise } from './surface-noise.js';
 
-export function createBowWater(scene,hullWash){
+export function createBowWater(scene,hullWash,sailing=false){
+  const bow=sailing?8.6:3.32, shoulder=sailing?6.1:1.47, beam=sailing?1.89:.96;
   // Keep the instance matrices below the 16 KiB uniform binding floor in WebGPU compatibility mode.
   const count=240, fade=new THREE.InstancedBufferAttribute(new Float32Array(count),1).setUsage(THREE.DynamicDrawUsage);
   const spray=new THREE.MeshBasicNodeMaterial({transparent:true,depthWrite:false});
@@ -51,33 +52,33 @@ export function createBowWater(scene,hullWash){
   const smooth=THREE.MathUtils.smoothstep;
   function update({t,dt,x,z,speed,fx,fz,wave,boat,storm}){
     const rx=fz,rz=-fx;
-    const touchX=x+fx*3.32,touchZ=z+fz*3.32;
+    const touchX=x+fx*bow,touchZ=z+fz*bow;
     const bowWave=wave(touchX,touchZ);
-    point.set(0,-.19,3.32).applyQuaternion(boat.quaternion).add(boat.position);
+    point.set(0,-.19,bow).applyQuaternion(boat.quaternion).add(boat.position);
     const immersion=smooth(bowWave-point.y,-.19,.59);
     const incoming=smooth(wave(touchX+fx*.95,touchZ+fz*.95)-bowWave,.015,.36);
     const impact=immersion*(.15+incoming*.85)*(.16+storm*.84);
-    const motion=smooth(speed,.60,12);
+    const motion=smooth(speed,.60,sailing?8.2:12);
     energy=THREE.MathUtils.damp(energy,motion*(.56+.44*immersion),8.4,dt);
     for(const bank of banks){
       const side=bank.sign;
-      const sx=x+fx*1.47+rx*side*.96,sz=z+fz*1.47+rz*side*.96;
+      const sx=x+fx*shoulder+rx*side*beam,sz=z+fz*shoulder+rz*side*beam;
       const water=wave(sx,sz);
       const lift=wave(sx+fx*.94+rx*side*.45,sz+fz*.94+rz*side*.45)-water;
-      point.set(side*.88,-.14,1.47).applyQuaternion(boat.quaternion).add(boat.position);
+      point.set(side*(beam-.08),-.14,shoulder).applyQuaternion(boat.quaternion).add(boat.position);
       const immersion=smooth(water-point.y,-.18,.32);
-      const strike=motion*immersion*(.19+.81*smooth(lift,-.02,.2))*(.36+storm*.64);
+      const strike=sailing?motion*(.14+immersion*(.36+.5*smooth(lift,-.06,.23))):motion*immersion*(.19+.81*smooth(lift,-.02,.2))*(.36+storm*.64);
       bank.load=THREE.MathUtils.damp(bank.load,strike, strike>bank.load?13:4.7,dt);
-      bank.emission+=dt*bank.load*(17+32*storm);
+      bank.emission+=dt*bank.load*(sailing?24+8*storm:17+32*storm);
       while(bank.emission>=1){
         bank.emission--;
         // A packet of air-filled water parts from the wave lip, expanding as it falls back.
-        const fore=.53+random()*2.17;
-        const fan=1-smooth(fore,-4.1,3.7);
-        const across=(.19+fan*(2.39+energy*.22))*side;
+        const fore=sailing?3.2+random()*5.4:.53+random()*2.17;
+        const fan=sailing?Math.sqrt(1-smooth(fore,-1,9.8)):1-smooth(fore,-4.1,3.7);
+        const across=((sailing?.58:.19)+fan*((sailing?2.44:2.39)+energy*.22))*side;
         const rootX=x+fx*fore+rx*across,rootZ=z+fz*fore+rz*across;
         const rootY=wave(rootX,rootZ)+energy*.17+bank.load*.40;
-        const reach=1.05+bank.load*2.2, rise=1.30+bank.load*2.6;
+        const reach=(sailing?1.54:1.05)+bank.load*2.2, rise=(sailing?2.42:1.30)+bank.load*2.6;
         if(bank.load>.15&&spills.length<spillLimit)spills.push({x:rootX,z:rootZ,t,side,fx,fz,reach,rise,load:bank.load,speed});
         for(let i=0;i<13;i++){
           const angle=random()*Math.PI*2,radius=random()*.22;
@@ -100,10 +101,10 @@ export function createBowWater(scene,hullWash){
       emission--;
       const sign=random()<.5?-1:1;
       // Droplets lift from the same widening crest that displaces the ocean mesh.
-      const fore=3.19-random()**1.6*4.1;
-      const fan=1-smooth(fore,-4.1,3.7);
-      const lateral=sign*(.19+fan*(2.39+energy*.22)+(random()-.5)*.47);
-      const height=(energy*.30+motion*impact*.64)*(1-smooth(fore,2.84,4.35));
+      const fore=sailing?8.84-random()**1.6*10:3.19-random()**1.6*4.1;
+      const fan=sailing?Math.sqrt(1-smooth(fore,-1,9.8)):1-smooth(fore,-4.1,3.7);
+      const lateral=sign*((sailing?.58:.19)+fan*((sailing?2.44:2.39)+energy*.22)+(random()-.5)*.47);
+      const height=(energy*.30+motion*impact*.64)*(1-smooth(fore,sailing?8:2.84,sailing?10:4.35));
       const sx=x+fx*fore+rx*lateral,sz=z+fz*fore+rz*lateral;
       const thrust=.78+energy*(.7+random()*2.35),along=speed*(.13+random()*.36);
       particles.push({x:sx,z:sz,y:wave(sx,sz)+height+.02,
@@ -116,19 +117,25 @@ export function createBowWater(scene,hullWash){
       const spill=spills[i],age=t-spill.t;
       if(age>.64){spills.splice(i,1);continue;}
       const lift=Math.max(0,age*(spill.rise-5.4*age));
-      const spread=.26+spill.load*.45+age*.34;
+      const spread=(sailing?.72:.26)+spill.load*.45+age*.34;
       const fade=smooth(age,0,.10)*(1-smooth(age,.29,.64))*Math.min(1,spill.load*3.2);
+      // Sample a local water plane per small splash instead of evaluating waves at all 63 vertices.
+      const base=wave(spill.x,spill.z);
+      const dx=wave(spill.x+.5,spill.z)-wave(spill.x-.5,spill.z);
+      const dz=wave(spill.x,spill.z+.5)-wave(spill.x,spill.z-.5);
       for(let j=0;j<=rows;j++)for(let k=0;k<=segments;k++){
         const v=j/rows,u=k/segments*2-1;
         const flight=age*(.27+.73*v);
-        const drift=spill.side*(flight*spill.reach+v*v*.16);
+        // The lip rolls outward, then curls down into the foam.
+        const curl=sailing?lift*v*v*(.56+.17*Math.sin(spill.t*8+u*4)):0;
+        const drift=spill.side*(flight*spill.reach+v*v*.16+curl);
         const forward=spill.speed*flight*.29+u*spread;
         const x=spill.x+spill.fx*forward+spill.fz*drift,z=spill.z+spill.fz*forward-spill.fx*drift;
         const crown=Math.sin(Math.PI*(.10+.81*v))*(1-u*u*.51);
         const at=visible*verts+j*stride+k;
         positions[at*3]=x;positions[at*3+2]=z;
-        positions[at*3+1]=wave(x,z)+.026+lift*crown*(.82+.18*Math.sin(u*8+spill.t*10));
-        opacity[at]=fade*smooth(v,.02,.23)*(1-smooth(v,.65,1))*.88;
+        positions[at*3+1]=base+dx*(x-spill.x)+dz*(z-spill.z)+.026+(sailing?.23*energy:0)*(1-v)+lift*crown*(.82+.18*Math.sin(u*8+spill.t*10));
+        opacity[at]=fade*smooth(v,.02,.23)*(1-smooth(v,.65,1))*(sailing?1.16:.88);
       }
       visible++;
     }
@@ -147,7 +154,7 @@ export function createBowWater(scene,hullWash){
       velocity.set(drop.vx,drop.vy-age*9.81,drop.vz);
       const stretch=drop.foam?1.24:1+Math.min(3.9,velocity.length()*.35);
       pose.quaternion.setFromUnitVectors(up,velocity.normalize());
-      const size=drop.size*(drop.foam?1+age*.9:1);
+      const size=drop.size*(sailing?1.32:1)*(drop.foam?1+age*.9:1);
       pose.scale.set(size,size*stretch,size);
       pose.updateMatrix();drops.setMatrixAt(next-1,pose.matrix);
       fade.array[next-1]=(drop.foam?.70:.62)*Math.min(1,age*28)*Math.min(1,(drop.life-age)*13);

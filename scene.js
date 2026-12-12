@@ -1,12 +1,12 @@
 import * as THREE from 'three';
-import { Fn, If, atan, attribute, bumpMap, cameraPosition, color, equirectUV, exp, float, fog, fract, sin, mix, normalize, normalWorldGeometry, normalViewGeometry, positionLocal, positionWorld, smoothstep, texture, uniform, uv, vec2, vec3 } from 'three/tsl';
+import { Fn, If, cos, screenUV, atan, attribute, bumpMap, cameraPosition, color, equirectUV, exp, float, fog, fract, sin, mix, normalize, normalWorldGeometry, normalViewGeometry, positionLocal, positionWorld, smoothstep, texture, uniform, uv, vec2, vec3 } from 'three/tsl';
 import { surfaceNoise as mx_noise_float } from './surface-noise.js';
 import { daylightYaw, solarCloudLimits, sunDirection } from './lighting.js?v=2-start-time';
 import { terrainElevationTexture, beamOcclusionTexture } from './coast-depth.js?v=45-launch';
-import { populateEnvironment } from './environment.js?v=9-release';
+import { populateEnvironment } from './environment.js?v=10';
 import { beachWash,rockWash } from './wash.js';
 import { projectedSurface } from './materials.js';
-import { createDock } from './details.js';
+import { createDock } from './details.js?v=2';
 import { islandZ, islandWidth, islandDepth, lighthouse, coastShape, coastNode, seabedColor } from './ocean.js';
 
 const rockScale=.185;
@@ -192,21 +192,27 @@ export function createCoast(scene,rockMaps,woodMaps,environment,rockHeight,coast
   const reliefShadowAttr=new THREE.Float32BufferAttribute(reliefShadow,2);
   terrain.setAttribute('reliefShadow',reliefShadowAttr);
   // The direct term is retraced as the sun moves, so the mountain's shadow follows the real light.
-  let tracedX=0,tracedY=0,tracedZ=0;
+  // Stage the new shadow in slices, publishing every vertex at the same sun angle.
+  const traced=new THREE.Vector3(),pending=reliefShadowAttr.array.slice();
+  const steps=[1.6,3.6,7.5,14,25,42];
+  let cursor=positions.length,initial=true;
   function updateSunShadow(direction){
-    const length=Math.hypot(direction.x,direction.z);
-    if(length<1e-4)return;
-    if(Math.abs(direction.x-tracedX)+Math.abs(direction.y-tracedY)+Math.abs(direction.z-tracedZ)<.02)return;
-    tracedX=direction.x;tracedY=direction.y;tracedZ=direction.z;
-    const ax=direction.x/length,az=direction.z/length,slope=direction.y/length;
-    const values=reliefShadowAttr.array;
-    for(let k=0,v=0;k<positions.length;k+=3,v++){
-      const x=positions[k],y=positions[k+1],z=positions[k+2];
-      let horizon=-1;
-      for(const step of [1.6,3.6,7.5,14,25,42])horizon=Math.max(horizon,(elevationAt(x+ax*step,z+az*step)-y)/step);
-      values[v*2]=THREE.MathUtils.smoothstep(horizon,slope-.12,slope+.16);
+    if(cursor===positions.length){
+      if(direction.manhattanDistanceTo(traced)<.02||Math.hypot(direction.x,direction.z)<1e-4)return;
+      traced.copy(direction);cursor=0;
     }
-    reliefShadowAttr.needsUpdate=true;
+    const length=Math.hypot(traced.x,traced.z);
+    const ax=traced.x/length,az=traced.z/length,slope=traced.y/length;
+    const end=initial?positions.length:Math.min(cursor+3*8192,positions.length);
+    for(;cursor<end;cursor+=3){
+      const x=positions[cursor],y=positions[cursor+1],z=positions[cursor+2];
+      let horizon=-1;
+      for(const step of steps)horizon=Math.max(horizon,(elevationAt(x+ax*step,z+az*step)-y)/step);
+      pending[cursor/3*2]=THREE.MathUtils.smoothstep(horizon,slope-.12,slope+.16);
+    }
+    if(cursor===positions.length){
+      reliefShadowAttr.array.set(pending);reliefShadowAttr.needsUpdate=true;initial=false;
+    }
   }
   const stone=new THREE.MeshStandardNodeMaterial({roughness:.86,side:THREE.DoubleSide});
   const p=positionLocal;
@@ -414,14 +420,14 @@ export function createCoast(scene,rockMaps,woodMaps,environment,rockHeight,coast
     const sheet=new THREE.PlaneGeometry(beamWidth,beamLength).rotateX(Math.PI/2).rotateZ(i*Math.PI/6).translate(0,0,beamLength/2+.85);
     const layer=new THREE.Mesh(sheet,beamMaterial);layer.renderOrder=2;beacon.add(layer);
   }
-  return {beacon,lamp,shoreTime,stormWet,beamWet,beamPhase,terrainHeight,elevationAt,updateSunShadow};
+  return {cullPlants:canopy.cull,beacon,lamp,shoreTime,stormWet,beamWet,beamPhase,terrainHeight,elevationAt,updateSunShadow};
 }
 export function createSky(scene,dayPhoto,stormPhoto) {
   const flash=uniform(0),time=uniform(0),weather=uniform(0),dusk=uniform(0),night=uniform(0),morning=uniform(0);
   const sun=uniform(new THREE.Vector3(...sunDirection)),moon=new THREE.Vector3(-.34,.40,.85).normalize();
   const solarClear=float(1).sub(smoothstep(...solarCloudLimits,weather));
   const stormPanorama=texture(stormPhoto);
-  const setStorm=photo=>{photo.mapping=THREE.EquirectangularReflectionMapping;stormPanorama.value=photo;};
+  stormPhoto.mapping=THREE.EquirectangularReflectionMapping;
   const material=new THREE.MeshBasicNodeMaterial({side:THREE.BackSide,depthWrite:false,fog:false});
   const radiance=(d,celestial=true)=>{
   const dAzimuth=(direction,angle)=>vec3(
@@ -454,7 +460,8 @@ export function createSky(scene,dayPhoto,stormPhoto) {
     .add(color('#f38d96').mul(cloudRim).mul(rim.mul(.46).add(.22)));
   // Two moving cloud layers are projected onto heights above the horizon. Their shapes and
   // illuminated edges evolve independently as the low sun slips behind them.
-  const plane=d.xz.div(d.y.max(.05));
+  // Soften the projection at grazing angles so distant clouds do not collapse into stripes.
+  const plane=d.xz.div(d.y.mul(d.y).add(.016).sqrt());
   const drift=vec2(time.mul(.032),time.mul(-.017));
   const bend=mx_noise_float(vec3(plane.mul(.47),2.31));
   const domain=plane.mul(vec2(1.04,1.93)).add(drift).add(vec2(bend.mul(.74),bend.mul(.92)));
@@ -471,15 +478,15 @@ export function createSky(scene,dayPhoto,stormPhoto) {
   // Drizzle has a high, soft stratus ceiling. A storm lowers and bunches the cloud base.
   // Perspective clouds become an even horizon haze before the planar projection runs out.
   const cloudHeight=smoothstep(.050,.26,d.y);
-  const stratus=smoothstep(-.57,.59,broad.mul(.70).add(wisps.mul(.18)));
+  const stratus=smoothstep(-.57,.59,broad.mul(.70).add(wisps.mul(.32)));
   const drizzle=mix(color('#899aa4'),mix(color('#96a6ae'),color('#c2ccd0'),stratus),cloudHeight)
     .mul(mix(.94,1.11,horizonHeight));
-  const stormCore=smoothstep(-.49,.44,broad.mul(.66).add(inbound.mul(.68)));
+  const stormCore=smoothstep(-.49,.44,broad.mul(.76).add(inbound.mul(.68)).sub(wisps.mul(.23)));
   // Compress hot spots baked into the storm panorama so none reads as a second sun.
   const stormPhotoDetail=cold.div(cold.dot(vec3(.2126,.7152,.0722)).mul(3.2).add(1));
   const stormDeck=mix(color('#283945'),color('#657986'),stormCore)
     .mul(mix(1,.77,smoothstep(.05,.68,d.y))).add(stormPhotoDetail.mul(.34));
-  const billows=mix(color('#475e6b').mul(inbound.mul(.13).add(1)),stormDeck,cloudHeight);
+  const billows=mix(color('#475e6b').mul(inbound.mul(.13).add(1)),stormDeck.mul(mix(.81,1.06,stratus)),cloudHeight);
   const rainySky=mix(drizzle,billows,stormBuild).mul(mix(1,.53,dusk));
   const background=mix(mix(daylight,dayfall,dusk.mul(sunny)),rainySky,overcast);
   const nightGradient=mix(color('#192a45'),color('#060d20'),smoothstep(-.08,.59,d.y))
@@ -510,11 +517,28 @@ export function createSky(scene,dayPhoto,stormPhoto) {
     const density=mix(.0017,.0059,stormHaze).mul(marine.mul(stormHaze).mul(.29).add(.89));
     return float(1).sub(exp(length.mul(density).pow(2).negate())).mul(.97);
   };
+  // All materials see the same sky. Render its diffuse radiance once per frame;
+  // keep the sky dome, sun, stars and sharp highlights at native resolution.
+  const azimuth=screenUV.x.sub(.5).mul(2*Math.PI),latitude=screenUV.y.sub(.5).mul(Math.PI);
+  const direction=vec3(cos(latitude).mul(cos(azimuth)),sin(latitude),cos(latitude).mul(sin(azimuth)));
+  // Keep the producer independent of material compilation. A newly visible
+  // material can bind the texture without rebuilding the sky pass.
+  const atmosphere=new THREE.RenderTarget(1024,512,{type:THREE.HalfFloatType,depthBuffer:false});
+  atmosphere.texture.wrapS=THREE.RepeatWrapping;
+  const quad=new THREE.QuadMesh(new THREE.NodeMaterial());
+  quad.material.fragmentNode=radiance(direction,false);
+  const skyLight=d=>texture(atmosphere.texture,equirectUV(d)).rgb;
+  function updateLight(renderer){
+    const previous=renderer.getRenderTarget();
+    renderer.setRenderTarget(atmosphere);
+    quad.render(renderer);
+    renderer.setRenderTarget(previous);
+  }
   const fromCamera=positionWorld.sub(cameraPosition);
   const fogAmount=visibility(fromCamera);
   const fogColor=Fn(()=>{
     const skyColor=vec3(0).toVar();
-    If(fogAmount.greaterThan(.009),()=>{skyColor.assign(radiance(normalize(fromCamera),false));});
+    If(fogAmount.greaterThan(.009),()=>{skyColor.assign(skyLight(normalize(fromCamera)));});
     return skyColor;
   })();
   scene.fogNode=fog(fogColor,mix(0,fogAmount,smoothstep(.009,.026,fogAmount)));
@@ -530,5 +554,5 @@ export function createSky(scene,dayPhoto,stormPhoto) {
       new THREE.MeshBasicMaterial({color:'#e6f7ff',fog:false})));
   }
   bolt.visible=false;scene.add(bolt);
-  return {mesh,flash,time,bolt,weather,dusk,night,morning,sun,moon,radiance,setStorm,visibility,solarClear};
+  return {mesh,flash,time,bolt,weather,dusk,night,morning,sun,moon,radiance:skyLight,updateLight,visibility,solarClear};
 }

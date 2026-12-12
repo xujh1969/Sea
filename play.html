@@ -1,16 +1,17 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>环游海岛</title><link rel="icon" href="data:,"><link rel="stylesheet" href="./style.css?v=57-lock">
-<script type="importmap">{"imports":{"./lighting.js":"./lighting.js?v=2-start-time","./ocean.js":"./ocean.js?v=51-reefs","three":"./vendor/build/three.webgpu.js?v=2-shader-share","three/webgpu":"./vendor/build/three.webgpu.js?v=2-shader-share","three/tsl":"./vendor/build/three.tsl.js?v=2-shader-share"}}</script>
-<link rel="modulepreload" href="./vendor/build/three.webgpu.js?v=2-shader-share"><link rel="modulepreload" href="./vendor/build/three.core.js">
+<title>环游海岛</title><link rel="icon" href="data:,"><link rel="stylesheet" href="./style.css?v=58-progress">
+<script type="importmap">{"imports":{"./lighting.js":"./lighting.js?v=2-start-time","./ocean.js":"./ocean.js?v=54","three":"./vendor/build/three.webgpu.js?v=3-progress","three/webgpu":"./vendor/build/three.webgpu.js?v=3-progress","three/tsl":"./vendor/build/three.tsl.js?v=3-progress"}}</script>
+<link rel="modulepreload" href="./vendor/build/three.webgpu.js?v=3-progress"><link rel="modulepreload" href="./vendor/build/three.core.js">
 </head><body class="starting">
 <div id="hit-flash" aria-hidden="true"></div>
 <header><h1>环游海岛</h1><p>从浅湾驶向外海</p></header>
 <aside><span id="zone">正在加载港湾</span><time id="local-time"></time><span id="heading"></span><strong id="speed">0 <small>节</small></strong><div id="fleet-health" aria-label="舰队血条" hidden></div><canvas id="map" width="208" height="158" aria-label="群岛航线图"></canvas></aside>
 <div id="loading"><div><h2>环游海岛</h2>
   <p id="loading-step" role="status">正在读取场景资源</p>
-  <progress id="loading-progress" max="4" value="1" aria-label="启动阶段"></progress>
+  <div class="loading-track"><progress id="loading-progress" max="100" value="0" aria-label="启动进度"></progress></div>
   <p id="loading-detail">读取资源 · 生成群岛 · 准备图形</p>
+  <div id="loading-hint"></div>
   <div id="loading-actions"><button id="loading-tip" type="button">查看操作</button><a id="loading-renderer" hidden>切换渲染模式</a></div>
 </div></div>
 <div id="notice" role="status"></div>
@@ -40,5 +41,5 @@
     for(const heading of document.querySelectorAll('header h1,#loading h2'))heading.textContent=document.title;
   }
 </script>
-<script type="module" src="./main.js?v=100-hit"></script>
+<script type="module" src="./main.js?v=113-splash"></script>
 </body></html>

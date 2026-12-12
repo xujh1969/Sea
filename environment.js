@@ -327,5 +327,51 @@ function terrainPlants(scene,positions,normals,assets,time,storm){
 }
 
 export function populateEnvironment(scene,positions,normals,assets,time,storm){
-  return terrainPlants(scene,positions,normals,assets,time,storm);
+  const start=scene.children.length;
+  const canopy=terrainPlants(scene,positions,normals,assets,time,storm);
+  // Randomly distributed batches span the island. Compact visible plants in place,
+  // keeping a conservative allowance for wind and the mirrored view across y=0.
+  const frustum=new THREE.Frustum(),vp=new THREE.Matrix4(),matrix=new THREE.Matrix4();
+  const batches=scene.children.slice(start).filter(m=>m.isInstancedMesh).map(mesh=>{
+    const geometry=mesh.geometry;
+    geometry.computeBoundingSphere();
+    const bounds=Array.from({length:mesh.count},(_,i)=>{
+      mesh.getMatrixAt(i,matrix);
+      const sphere=geometry.boundingSphere.clone().applyMatrix4(matrix);
+      sphere.radius+=.75;
+      return sphere;
+    });
+    mesh.boundingSphere.radius+=.75;
+    return {mesh,bounds,matrices:mesh.instanceMatrix.array.slice(),colors:mesh.instanceColor?.array.slice(),
+      reflected:mesh.layers.isEnabled(0),indices:new Int32Array(mesh.count).fill(-1)};
+  });
+  canopy.cull=camera=>{
+    camera.updateMatrixWorld();
+    frustum.setFromProjectionMatrix(vp.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse),camera.coordinateSystem);
+    for(const {mesh,bounds,matrices,colors,reflected,indices} of batches){
+      let count=0,changed=false;
+      for(let i=0;i<bounds.length;i++){
+        const sphere=bounds[i];
+        if(!frustum.intersectsSphere(sphere)){
+          if(!reflected)continue;
+          sphere.center.y*=-1;
+          const seen=frustum.intersectsSphere(sphere);
+          sphere.center.y*=-1;
+          if(!seen)continue;
+        }
+        if(indices[count]!==i){
+          indices[count]=i;changed=true;
+          mesh.instanceMatrix.array.set(matrices.subarray(i*16,i*16+16),count*16);
+          if(colors)mesh.instanceColor.array.set(colors.subarray(i*3,i*3+3),count*3);
+        }
+        count++;
+      }
+      mesh.count=count;mesh.visible=count>0;
+      if(changed){
+        mesh.instanceMatrix.needsUpdate=true;
+        if(colors)mesh.instanceColor.needsUpdate=true;
+      }
+    }
+  };
+  return canopy;
 }

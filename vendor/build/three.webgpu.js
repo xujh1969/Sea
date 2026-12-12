@@ -54630,8 +54630,28 @@ class Renderer {
 		const transparentDoublePassObjects = renderList.transparentDoublePass;
 		const lightsNode = renderList.lightsNode;
 
-		if ( this.opaque === true && opaqueObjects.length > 0 ) this._renderObjects( opaqueObjects, camera, sceneRef, lightsNode );
-		if ( this.transparent === true && transparentObjects.length > 0 ) this._renderTransparents( transparentObjects, transparentDoublePassObjects, camera, sceneRef, lightsNode );
+		// Sea startup only: yield between expensive material builds so the loading UI can paint.
+		if ( this.onCompileBatch ) {
+			const opaque = this.opaque ? opaqueObjects : [];
+			const transparent = this.transparent ? transparentObjects : [];
+			const total = opaque.length + transparent.length;
+			let done = 0, last = performance.now();
+			for ( const list of [ opaque, transparent ] ) {
+				for ( const item of list ) {
+					if ( performance.now() - last > 60 ) {
+						this.onCompileBatch( done, total );
+						await new Promise( resolve => requestAnimationFrame( resolve ) );
+						last = performance.now();
+					}
+					if ( list === opaque ) this._renderObjects( [ item ], camera, sceneRef, lightsNode );
+					else this._renderTransparents( [ item ], transparentDoublePassObjects.includes( item ) ? [ item ] : [], camera, sceneRef, lightsNode );
+					done ++;
+				}
+			}
+		} else {
+			if ( this.opaque === true && opaqueObjects.length > 0 ) this._renderObjects( opaqueObjects, camera, sceneRef, lightsNode );
+			if ( this.transparent === true && transparentObjects.length > 0 ) this._renderTransparents( transparentObjects, transparentDoublePassObjects, camera, sceneRef, lightsNode );
+		}
 
 		// restore render tree
 
@@ -54645,7 +54665,15 @@ class Renderer {
 
 		// wait for all promises setup by backends awaiting compilation/linking/pipeline creation to complete
 
-		await Promise.all( compilationPromises );
+		// Sea: expose completed pipeline counts only during startup prewarming.
+		const report = this.onCompileProgress;
+		if ( report && compilationPromises.length ) {
+			let completed = 0;
+			report( 0, compilationPromises.length );
+			await Promise.all( compilationPromises.map( p => p.then( () => report( ++ completed, compilationPromises.length ) ) ) );
+		} else {
+			await Promise.all( compilationPromises );
+		}
 
 	}
 

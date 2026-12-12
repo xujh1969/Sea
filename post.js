@@ -53,6 +53,9 @@ export function createPost(renderer, scene, camera) {
     const texel = uniform(new THREE.Vector2(1, 1));
     const source = i === 0 ? brightAt : uvNode => levels[i - 1].sample(uvNode).rgb;
     const level = rtt(downsample(source, texel), 2, 2);
+    // Nested RTT renders otherwise recompute all preceding levels (21 passes for 6 levels).
+    // All levels read the same scene pass for the entire animation frame.
+    level.updateBeforeType = THREE.NodeUpdateType.FRAME;
     texels.push(texel);
     levels.push(level);
   }
@@ -116,7 +119,7 @@ export function createPost(renderer, scene, camera) {
     const curved = clamped.mul(clamped).mul(float(3).sub(clamped.mul(2)));
     const finished = mix(clamped, curved, contrast);
     const noise = hash(screenCoordinate.x.add(screenCoordinate.y.mul(screenSize.x)).add(clock.mul(911.7))).sub(.5);
-    return vec4(sRGBTransferOETF(clamp(finished.add(noise.mul(grainAmount)), 0, 1)), 1);
+    return vec4(sRGBTransferOETF(clamp(finished.add(noise.mul(grainAmount).mul(mix(.06,1,smoothstep(.01,.34,luminance(finished))))), 0, 1)), 1);
   })();
   post.outputNode = composite;
 
@@ -135,6 +138,10 @@ export function createPost(renderer, scene, camera) {
 
   return {
     post, setSize, render: () => post.render(),
+    compile() {
+      scenePass.renderTarget.samples = renderer.samples;
+      return scenePass.compileAsync(renderer);
+    },
     exposure, bloomStrength, bloomThreshold, rayStrength, rayCenter,
     grainAmount, vignetteAmount, saturation, contrast, clock,
     // The shaft march is the only optional stage, so it is skipped while no light is in view.

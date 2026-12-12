@@ -1,11 +1,13 @@
 import * as THREE from 'three';
+import { attribute, instancedBufferAttribute, positionWorld, smoothstep, uniform } from 'three/tsl';
+import { surfaceNoise } from './surface-noise.js';
 import { GLTFLoader } from './vendor/examples/jsm/loaders/GLTFLoader.js';
 import { rewardDialog } from './battle-rewards.js?v=2';
 import { createBonusWeapons } from './bonus-weapons.js?v=4';
-import { markHull, restoreHull } from './hull-damage.js?v=2';
-import { createShotTrails } from './shot-trails.js?v=2';
+import { cutMaterial, prepareHull, markHull, restoreHull } from './hull-damage.js?v=3';
+import { createShotTrails } from './shot-trails.js?v=3';
 import { hullOverlap, ramLosses } from './fleet-contact.js';
-import { dressShipAsset, addLanterns, setLanternGlow } from './ship-dressing.js?v=6';
+import { dressShipAsset, addLanterns, setLanternGlow } from './ship-dressing.js?v=12';
 
 const ships=['ivory-frigate','black-cutter','black-brig'];
 const ammunition=[
@@ -76,6 +78,7 @@ function fitShip(asset,index,root){
   const guns=Array.from({length:2},()=>({settledAt:0,loaded:-1,loading:-1,readyAt:0,early:0}));
   const ship={root,mixer,clip,action,masts,mounts,guns,hull:100,rig:100,crew:100,sailTime:1.5,sink:0,
     index,x:0,z:0,yaw:0,dx:0,dz:0,turnRate:0,hullDamage:null,burning:0};
+  ship.hullDamage=prepareHull(ship);
   addLanterns(ship,asset.scene);
   return ship;
 }
@@ -94,7 +97,7 @@ export function battleWeatherAt(elapsed){
   return beat<16||beat>=82?0:beat<38||beat>=65?1:2;
 }
 
-function createEffects(scene){
+function createEffects(scene,camera){
   const colors={flash:0xffc46a,spark:0xff9b44,smoke:0xb4aea6,mist:0xe4f8ff,foam:0xe8faff,wood:0xb48357,fire:0xff662e,blast:0xff7a2e};
   const cloud=document.createElement('canvas');cloud.width=cloud.height=96;
   const ctx=cloud.getContext('2d');
@@ -105,60 +108,158 @@ function createEffects(scene){
     ctx.fillStyle=gradient;ctx.fillRect(x-rad,y-rad,rad*2,rad*2);
   }
   const cloudMap=new THREE.CanvasTexture(cloud);
-  const geometry=new THREE.SphereGeometry(1,7,5);
-  const makePool=(count,smoke,glow)=>({cursor:0,slots:Array.from({length:count},()=>{
-    const base={transparent:true,depthWrite:false,fog:true};
-    const mesh=smoke?new THREE.Sprite(new THREE.SpriteMaterial({...base,map:cloudMap,toneMapped:!glow,
-        blending:glow?THREE.AdditiveBlending:THREE.NormalBlending})):
-      new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({...base,toneMapped:!glow,
-        blending:glow?THREE.AdditiveBlending:THREE.NormalBlending}));
-    mesh.visible=false;mesh.renderOrder=smoke?5:4;scene.add(mesh);
-    return {mesh,life:0};
-  })});
-  const smokePool=makePool(60,true,false),glowPool=makePool(36,false,true),solidPool=makePool(92,false,false);
-  // 爆炸火球用柔和的叠加贴图，不用多面体小球：放大以后多面体的棱角很明显。
-  const blastPool=makePool(28,true,true);
-  const slots=[...smokePool.slots,...glowPool.slots,...solidPool.slots,...blastPool.slots];
+  // 水滴与水雾用一张边缘完全淡出的圆点：实心低面数球体拉长后是硬边多边形，一眼就能看出三角形。
+  const dot=document.createElement('canvas');dot.width=dot.height=64;
+  const dctx=dot.getContext('2d'),dgrad=dctx.createRadialGradient(32,32,0,32,32,32);
+  dgrad.addColorStop(0,'rgba(255,255,255,1)');dgrad.addColorStop(.26,'rgba(255,255,255,.8)');
+  dgrad.addColorStop(.58,'rgba(255,255,255,.3)');dgrad.addColorStop(1,'rgba(255,255,255,0)');
+  dctx.fillStyle=dgrad;dctx.fillRect(0,0,64,64);
+  const dropMap=new THREE.CanvasTexture(dot);
+  // Shared batches keep a full volley at four draws per view.
+  const pose=new THREE.Object3D();
+  function makePool(count,map,glow){
+    const alpha=new THREE.InstancedBufferAttribute(new Float32Array(count),1).setUsage(THREE.DynamicDrawUsage);
+    const material=new THREE.MeshBasicNodeMaterial({transparent:true,depthWrite:false,toneMapped:!glow,
+      map,blending:glow?THREE.AdditiveBlending:THREE.NormalBlending});
+    material.opacityNode=instancedBufferAttribute(alpha);
+    const billboard=!!map;
+    const mesh=new THREE.InstancedMesh(billboard?new THREE.PlaneGeometry():new THREE.SphereGeometry(1,7,5),material,count);
+    mesh.setColorAt(0,new THREE.Color());
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    mesh.count=0;mesh.frustumCulled=false;mesh.renderOrder=glow?6:billboard?5:4;scene.add(mesh);
+    const slots=Array.from({length:count},()=>({position:new THREE.Vector3(),color:new THREE.Color(),life:0,age:0}));
+    return {mesh,billboard,alpha,slots,cursor:0};
+  }
+  const smoke=makePool(100,cloudMap,false),glow=makePool(64,cloudMap,true),spray=makePool(160,dropMap,false),solid=makePool(192,null,false);
+  const pools=[smoke,glow,spray,solid];
+  // 水花是不受光的贴片，夜里要跟着天色压暗，否则整团发白。
+  const nightTint=new THREE.Color(1,1,1),tinted=new THREE.Color();
   function emit(kind,at,velocity,life,size){
-    const pool=kind==='blast'?blastPool:kind==='smoke'||kind==='mist'?smokePool:kind==='flash'||kind==='spark'?glowPool:solidPool;
+    const pool=kind==='smoke'||kind==='mist'?smoke:kind==='foam'?spray:kind==='wood'?solid:glow;
     const p=pool.slots[pool.cursor++%pool.slots.length];
-    p.kind=kind;p.age=0;p.life=life;p.size=size;
-    p.velocity=velocity;
-    p.mesh.position.copy(at);p.mesh.visible=true;p.mesh.scale.setScalar(size);
-    p.mesh.material.color.setHex(colors[kind]);p.mesh.material.opacity=1;
-    if(pool===smokePool||pool===blastPool)p.mesh.material.rotation=Math.random()*Math.PI;
-    if(kind==='flash')p.mesh.material.color.multiplyScalar(3.2);
-    if(kind==='blast')p.mesh.material.color.multiplyScalar(2.2);
+    p.kind=kind;p.age=0;p.life=life;p.size=size;p.velocity=velocity;
+    p.position.copy(at);p.color.setHex(colors[kind]);
+    // 水滴拉成竖直的细条（顺着速度方向），不再随机旋转成杂乱的多边形。
+    p.angle=kind==='mist'?(Math.random()-.5)*.4:kind==='foam'?(Math.random()-.5)*.36:Math.random()*Math.PI;
+    if(pool===glow){
+      p.color.multiplyScalar(kind==='flash'?6:kind==='blast'?2.2:3);
+      if(kind!=='blast')p.size*=2.65;
+    }
+  }
+  // 落水处一圈低矮的碎浪。原先每扇区只有三排顶点、顶上是一根根尖刺，32 根高三角形一眼就能看出来；
+  // 现在每个扇区 6 排顶点、上下两端都淡出，浪尖压到膝盖高，再用世界空间噪声在片元里撕出不规则的泡沫边。
+  const rings=16,sectors=36,rows=6,stride=rings*sectors*rows;
+  const impacts=[],splash=new THREE.BufferGeometry();
+  const xyz=new THREE.BufferAttribute(new Float32Array(stride*3),3).setUsage(THREE.DynamicDrawUsage);
+  const rgba=new THREE.BufferAttribute(new Float32Array(stride*4),4).setUsage(THREE.DynamicDrawUsage);
+  // 索引每帧按落点的远近重写：近处 36 个扇区全画，中距离隔一个扇区画一个，远处不画碎浪、只留水雾。
+  const order=new THREE.BufferAttribute(new Uint16Array(rings*sectors*(rows-1)*6),1).setUsage(THREE.DynamicDrawUsage);
+  splash.setAttribute('position',xyz);splash.setAttribute('color',rgba);splash.setIndex(order);
+  splash.setDrawRange(0,0);
+  const crownLight=uniform(new THREE.Color(1,1,1)),tone=attribute('color','vec4');
+  const grain=surfaceNoise(positionWorld.mul(3.3)),fine=surfaceNoise(positionWorld.mul(9.1).add(grain.mul(.7)));
+  const crownMaterial=new THREE.MeshBasicNodeMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide});
+  crownMaterial.colorNode=tone.rgb.mul(fine.mul(.14).add(.9)).mul(crownLight);
+  crownMaterial.opacityNode=tone.a.mul(smoothstep(-.62,.22,grain.add(fine.mul(.5)).add(tone.a.mul(.75))));
+  const crown=new THREE.Mesh(splash,crownMaterial);
+  crownMaterial.forceSinglePass=true;crown.frustumCulled=false;crown.renderOrder=3;scene.add(crown);
+  function updateCrowns(dt,wave){
+    let v=0,k=0;
+    for(let i=impacts.length-1;i>=0;i--){
+      const hit=impacts[i],age=hit.age+=dt;
+      if(age>=1.9){impacts.splice(i,1);continue;}
+      if(hit.lod>1)continue;
+      const fade=1-age/1.9,lift=Math.max(0,age*(12-10*age)),step=hit.lod?2:1,base=v;
+      // 每个落点只采 5 次浪面，其余顶点走局部平面（和船头水花同一做法）。
+      const level=wave(hit.x,hit.z),sx=wave(hit.x+.6,hit.z)-wave(hit.x-.6,hit.z),sz=wave(hit.x,hit.z+.6)-wave(hit.x,hit.z-.6);
+      for(let j=0;j<sectors;j+=step){
+        const a=j*Math.PI*2/sectors+hit.spin,dx=Math.cos(a),dz=Math.sin(a),jitter=hit.noise[j];
+        const radius=(.34+age*1.46)*(.85+jitter*.3),height=lift*(.1+jitter*.26),tip=radius*(.7+jitter*.5);
+        for(let row=0;row<rows;row++){
+          const s=row/(rows-1),up=Math.max(0,(s-.2)/.8);
+          // 最外一圈贴着海面淡出 → 浪根 → 向上内收的浪尖。
+          const reach=row===0?radius*(1.3+jitter*.5):radius+(tip-radius)*Math.pow(up,1.25);
+          const x=hit.x+dx*reach,z=hit.z+dz*reach;
+          xyz.setXYZ(v,x,level+sx*(x-hit.x)+sz*(z-hit.z)+(row===0?-.1:.07)+height*Math.pow(up,.85),z);
+          rgba.setXYZW(v,.72+.2*s,.93+.06*s,1,fade*Math.pow(Math.sin(Math.PI*s),1.35)*(.42+jitter*.5));v++;
+        }
+      }
+      for(let j=0;j<sectors;j+=step){
+        // 顶点是按 step 连续写的：第 j 个扇区在 base + (j/step)*rows，不是 base + j*rows。
+        const a=base+(j/step)*rows,b=base+(((j+step)%sectors)/step)*rows;
+        for(let row=0;row<rows-1;row++){
+          order.array[k++]=a+row;order.array[k++]=b+row;order.array[k++]=a+row+1;
+          order.array[k++]=a+row+1;order.array[k++]=b+row;order.array[k++]=b+row+1;
+        }
+      }
+    }
+    splash.setDrawRange(0,k);
+    if(v)xyz.needsUpdate=rgba.needsUpdate=order.needsUpdate=true;
   }
   function burst(kind,at){
     const water=kind==='foam';
-    for(let i=0;i<(water?17:6);i++){
-      const angle=i*Math.PI*2/7+Math.random()*.6,r=1+Math.random()*2.8;
+    // 近处给足细节，远处只留几团大的：落水点离镜头越远，水滴、水雾和碎浪网格越少。
+    const far=camera.position.distanceTo(at),detail=water?(far<45?1:far<130?.5:.25):1,bulk=1/Math.sqrt(detail);
+    const drops=Math.round((water?26:6)*detail);
+    for(let i=0;i<drops;i++){
+      const angle=i*2.39996+Math.random()*.6,r=1+Math.random()*2.8;
       const rise=water?4+Math.random()*7.5:1+Math.random()*3;
       emit(kind,at,new THREE.Vector3(Math.cos(angle)*r,rise,Math.sin(angle)*r),
-        (water?.85:.48)+Math.random()*.78,(water?.13:.10)+Math.random()*(water?.38:.18));
+        (water?1.12:.48)+Math.random()*.78,((water?.1:.10)+Math.random()*(water?.2:.18))*bulk);
     }
     if(water){
-      emit('foam',at,new THREE.Vector3(.13,7.7,.04),.78,.70);
-      for(let i=0;i<3;i++){
-        emit('mist',at,new THREE.Vector3((i-1)*.8,3.7+i*1.65,.2),.95+i*.14,.8-i*.13);
+      if(impacts.length===rings)impacts.shift();
+      // 扇区之间的起伏用低频正弦叠出来（相邻扇区连得起来），不用逐扇区随机数——否则外圈是一圈锯齿。
+      const p1=Math.random()*6.283,p2=Math.random()*6.283,p3=Math.random()*6.283;
+      const noise=Array.from({length:sectors},(_,j)=>{
+        const a=j*Math.PI*2/sectors;
+        return THREE.MathUtils.clamp(.5+.3*Math.sin(2*a+p1)+.2*Math.sin(5*a+p2)+.1*Math.sin(7*a+p3),0,1);
+      });
+      impacts.push({x:at.x,z:at.z,age:0,spin:Math.random()*6,lod:far<45?0:far<130?1:2,noise});
+      // 中间一柱水雾：每团的起点、横向速度和高度都不同，叠起来是一根下窄上宽、边缘毛糙的水柱，
+      // 而不是一个实心白锥。
+      const plumes=Math.round(9*detail),rise=plumes>1?9/(plumes-1):0;
+      for(let i=0;i<plumes;i++){
+        const a=i*2.39996+Math.random(),spread=(.3+Math.random()*.9)*(i/plumes);
+        emit('mist',new THREE.Vector3(at.x+Math.cos(a)*.3*Math.random(),at.y+i*.12,at.z+Math.sin(a)*.3*Math.random()),
+          new THREE.Vector3(Math.cos(a)*spread,3.2+i*rise,Math.sin(a)*spread),1.2+i*.09,(1.45-i*.105)*bulk);
       }
     }
   }
-  function update(dt){
-    for(const p of slots){
-      if(!p.mesh.visible)continue;
-      p.age+=dt;
-      if(p.age>=p.life){p.mesh.visible=false;continue;}
-      const u=p.age/p.life;
-      p.mesh.position.addScaledVector(p.velocity,dt);
-      if(p.kind==='foam'||p.kind==='wood')p.velocity.y-=dt*9;
-      const spread=p.kind==='smoke'?1+u*3:p.kind==='mist'?1+u*1.9:p.kind==='blast'?1+u*2.3:1-u*.6;
-      p.mesh.scale.set(p.size*spread,p.size*spread*(p.kind==='foam'||p.kind==='mist'?1.75:1),p.size*spread);
-      p.mesh.material.opacity=(1-u)**2*(p.kind==='smoke'?.83:p.kind==='mist'?.72:p.kind==='blast'?.9:1);
+  function update(dt,wave,night=0){
+    updateCrowns(dt,wave);
+    const dim=1-night;
+    nightTint.setRGB(.17+.83*dim,.23+.77*dim,.33+.67*dim);
+    crownLight.value.copy(nightTint);
+    for(const {mesh,billboard,slots,alpha} of pools){
+      let count=0;
+      for(const p of slots){
+        if(p.age>=p.life)continue;
+        p.age+=dt;
+        if(p.age>=p.life)continue;
+        const u=p.age/p.life,mist=p.kind==='mist',foam=p.kind==='foam';
+        p.position.addScaledVector(p.velocity,dt);
+        if(!billboard||mist||foam)p.velocity.y-=dt*9;
+        pose.position.copy(p.position);
+        if(billboard){pose.quaternion.copy(camera.quaternion);pose.rotateZ(p.angle);}
+        else pose.quaternion.identity();
+        const size=p.size*(p.kind==='smoke'?1+u*3:mist?1+u*.85:p.kind==='blast'?1+u*2.3:1-u*.6);
+        pose.scale.set(size,size*(mist?2.4-u:foam?1+Math.min(2.6,Math.abs(p.velocity.y)*.2):1),size);
+        pose.updateMatrix();
+        mesh.setMatrixAt(count,pose.matrix);
+        mesh.setColorAt(count,foam||mist?tinted.copy(p.color).multiply(nightTint):p.color);
+        alpha.setX(count++,(1-u)**(mist||foam?1.15:2)*(mist?.36:foam?.8:p.kind==='smoke'?.83:p.kind==='blast'?.9:1));
+      }
+      mesh.count=count;
+      if(count)mesh.instanceMatrix.needsUpdate=mesh.instanceColor.needsUpdate=alpha.needsUpdate=true;
     }
   }
-  return {emit,burst,update,clear(){for(const p of slots)p.mesh.visible=false;}};
+  function clear(){
+    impacts.length=0;splash.setDrawRange(0,0);
+    for(const pool of pools){pool.mesh.count=0;for(const p of pool.slots)p.life=0;}
+  }
+  return {emit,burst,update,clear};
 }
 
 export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,returnToPort,canSail,groundAt=()=>-Infinity,wood=null}){
@@ -174,7 +275,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
   panel.hidden=false;reticle.hidden=false;health.hidden=false;
   const player=fitShip(assets[0],0,boat);
   const enemies=[],fleet=[player],healthBars=[];
-  const fx=createEffects(scene);
+  const fx=createEffects(scene,camera);
   const trails=createShotTrails(scene,camera,shotGravity);
   const ray=new THREE.Raycaster(),ground=new THREE.Plane(new THREE.Vector3(0,1,0),-1.2);
   const pointer=new THREE.Vector2(.16,.08),point=new THREE.Vector3(),projected=new THREE.Vector3(),mastTop=new THREE.Vector3();
@@ -182,6 +283,13 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
   const shotGeometry=new THREE.SphereGeometry(1,8,5);
   const shotMaterial=new THREE.MeshBasicMaterial({color:'#3f2e27'});
   const tracerMaterial=new THREE.MeshBasicMaterial({color:'#ffd98a',toneMapped:false});
+  // Compile the same materials that will be used by the first volley.
+  const previews=[shotMaterial,tracerMaterial].map(material=>new THREE.Mesh(shotGeometry,material));
+  const splinter=new THREE.BufferGeometry();
+  for(const name of ['position','normal','color'])splinter.setAttribute(name,new THREE.Float32BufferAttribute([0,0,0],3));
+  previews.push(new THREE.Mesh(splinter,cutMaterial));
+  scene.add(...previews);
+  function finishCompile(){scene.remove(...previews);splinter.dispose();previews.length=0;}
   const shotFrom=new THREE.Vector3(),shotTo=new THREE.Vector3(),localStart=new THREE.Vector3(),localEnd=new THREE.Vector3(),sample=new THREE.Vector3();
   let aim=null,sail=0,ammo=0,time=0,waveAt=()=>0,log='',logUntil=0,outcome='running',tick=0,wet=0,storm=0,level=0,shake=0;
   let pendingPrize=null,activePrize=null,bonusButtonHeld=false;
@@ -1045,7 +1153,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
   function update({dt,realDt=dt,x,z,yaw,wave,speed,target,throttle,brake,specialHeld=false,rain=0,roughness=0,night=0}){
     if(dt<=0)return;
     if(finale)stepFinale(dt,realDt);
-    if(!prepared&&time>3&&(outcome==='running'||outcome==='harbor')){prepared=true;prepareNextWave();}
+    if(!prepared&&(outcome==='won'||outcome==='harbor')){prepared=true;prepareNextWave();}
     if(warmup){
       if(warmup.index<warmup.meshes.length){
         for(let i=0;i<3&&warmup.index<warmup.meshes.length;i++)warmup.meshes[warmup.index++].visible=true;
@@ -1055,7 +1163,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
       const ship=warmQueue.shift();
       if(pool[ship.index].includes(ship)&&!enemies.includes(ship))warmShip(ship);
     }
-    time+=dt;waveAt=wave;wet=rain;storm=roughness;shake=Math.max(0,shake-dt*2.4);setLanternGlow(night);
+    time+=dt;waveAt=wave;wet=rain;storm=roughness;shake=Math.max(0,shake-dt*2.4);setLanternGlow(night,wet,time);
     const turn=yaw-player.yaw,roll=boat.rotation.z;
     Object.assign(player,{x,z,yaw,dx:Math.sin(yaw)*speed,dz:Math.cos(yaw)*speed,
       turnRate:THREE.MathUtils.clamp(Math.atan2(Math.sin(turn),Math.cos(turn))/dt,-1,1),rollRate:(roll-(player.roll??roll))/dt,roll});
@@ -1094,7 +1202,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
         fx.emit('smoke',at,new THREE.Vector3(.55,1.12,.22),1.38,.64);
       }
     }
-    fx.update(dt);readAim();tick+=dt;if(tick>.11){hud();tick=0;}
+    fx.update(dt,wave,night);readAim();tick+=dt;if(tick>.11){hud();tick=0;}
   }
   function drawMap(ctx,px,pz){
     ctx.fillStyle='#e18470';
@@ -1118,6 +1226,14 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     activePrize={id:prizeParam,weapon:true,name};bonus.equip(prizeParam);
   }
   reset();
+  // Include next wave's spares in the initial compile when their assets are already loaded.
+  // Subsequent waves prepare between battles, never three seconds into active play.
+  if(waves[level+1]?.every(kind=>assets[kind])){
+    prepareNextWave();prepared=true;
+    for(const ship of warmQueue.splice(0)){
+      scene.add(ship.root);previews.push(ship.root);
+    }
+  }
   // 调试（?debug）：直接击沉全部敌舰，最后一艘走正常的命中流程，用来验证最后一击特写。
   function debugSink(){
     if(outcome!=='running'||!enemies.length)return;
@@ -1134,7 +1250,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
         tilt:+ship.root.rotation.z.toFixed(3),meshes,hidden};
     }));
   }
-  return {update,key,reset,drawMap,adjustSpeed,movePlayer,advance:()=>action.click(),enterHarbor,skipFinale,debugSink,debugFleet,get active(){return outcome==='running';},
+  return {finishCompile,update,key,reset,drawMap,adjustSpeed,movePlayer,advance:()=>action.click(),enterHarbor,skipFinale,debugSink,debugFleet,get active(){return outcome==='running';},
     get shake(){return shake;},get locked(){return outcome!=='running'&&outcome!=='lost';},
     get waiting(){return outcome==='harbor'||outcome==='complete';},get won(){return outcome==='won';},
     get finale(){return finale;},get cinema(){return cinemaOn?cinema:null;},
