@@ -18,7 +18,7 @@ import { createMarineAudio } from './audio.js?v=14-cannon';
 import { contactsOuterIsland, createOuterDepth, createOuterIslands, islandLanternSite, islandOutline, outerIslands } from './islands.js?v=56-strata';
 import { createReefSplats } from './reef-splats.js?v=54-splats';
 import { createPost } from './post.js?v=5-cinematic';
-import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=23';
+import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=24';
 const $=s=>document.querySelector(s);
 const notice=$('#notice'), loading=$('#loading');
 const loadingStep=$('#loading-step'), loadingProgress=$('#loading-progress');

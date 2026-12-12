@@ -82,7 +82,7 @@ function lightPools(spots){
   let sum=null;
   for(const at of spots){
     const d=positionLocal.sub(vec3(at.x,at.y,at.z));
-    const falloff=d.dot(d).mul(.011).add(1).pow(-1);
+    const falloff=d.dot(d).mul(.014).add(1).pow(-1);
     sum=sum?sum.add(falloff):falloff;
   }
   return sum;
@@ -97,7 +97,8 @@ function buildMaterial(src,wood,repeat,pools){
   material.color.copy(src.color);
   if(src.envNode)material.envNode=src.envNode;
   const base=vec3(src.color.r,src.color.g,src.color.b);
-  material.emissiveNode=base.mul(vec3(1,.72,.42)).mul(lanternLevel).mul(pools).mul(.62);
+  // 灯只照亮附近一小圈：整体压暗，夜里船体只留灯下的暖光，不再整船发亮。
+  material.emissiveNode=base.mul(vec3(1,.72,.42)).mul(lanternLevel).mul(pools).mul(.34);
   if(woodLike){
     // 木纹：保留模型原有的配色层次，只按木纹明暗调制，并带出法线起伏与粗糙度变化。
     const {p,n,w}=axes(repeat,vec3(.137,.071,.211));

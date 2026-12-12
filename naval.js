@@ -5,7 +5,7 @@ import { createBonusWeapons } from './bonus-weapons.js?v=4';
 import { markHull, restoreHull } from './hull-damage.js?v=2';
 import { createShotTrails } from './shot-trails.js?v=2';
 import { hullOverlap, ramLosses } from './fleet-contact.js';
-import { dressShipAsset, addLanterns, setLanternGlow } from './ship-dressing.js?v=2';
+import { dressShipAsset, addLanterns, setLanternGlow } from './ship-dressing.js?v=3';
 
 const ships=['ivory-frigate','black-cutter','black-brig'];
 const ammunition=[
@@ -20,7 +20,8 @@ const batteries=[
   {range:300,train:17,power:.17,shots:4,reload:7.4,radius:.076},
   {range:350,train:17,power:.23,shots:5,reload:8.4,radius:.087}
 ];
-const waves=[[1,2],[1,1,2],[1,2,2,3],[1,2,2,3,3]];
+// 战役共 8 关：先小股试探，再快艇群骚扰，最后是双桅主力与三桅舰决战。
+const waves=[[1,2],[1,1,2],[1,2,2,3],[1,2,2,3,3],[1,1,1,2,2],[2,2,2,3],[1,1,2,3,3],[2,2,3,3,3]];
 const approaches=[
   [220,68,80,31],[168,198,50,66],[-184,172,-38,62],[-206,-130,-86,-26],[145,-224,108,-65]
 ];
@@ -32,9 +33,16 @@ const widths=[2.5,1.5,2.0,2.65];
 const ends=[9,5,7,9.6];
 
 export const battleSpawn={x:15,z:19,yaw:Math.PI/2};
+// 调试：?level=5 直接从第 5 关开始（缺的舰船模型会一并加载）。
+export function battleStartLevel(){
+  const value=Number(new URLSearchParams(location.search).get('level'));
+  return Number.isFinite(value)&&value>=1?Math.min(waves.length,Math.floor(value)):1;
+}
 export async function loadBattleFleet(){
   const loader=new GLTFLoader();
-  return Promise.all(ships.map(name=>loader.loadAsync('./assets/fleet/'+name+'.glb')));
+  const names=[...ships];
+  if(waves[battleStartLevel()-1].includes(3))names.push('black-galleon');
+  return Promise.all(names.map(name=>loader.loadAsync('./assets/fleet/'+name+'.glb')));
 }
 
 function fitShip(asset,index,root){
@@ -204,7 +212,8 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     enemies.length=0;
     waves[level].forEach((kind,i)=>{
       const asset=assets[kind],root=new THREE.Group(),ship=fitShip({scene:asset.scene.clone(true),animations:asset.animations},kind,root);
-      const [x,z,rallyX,rallyZ]=approaches[i];
+      // 每关换一个来袭方向：按关卡轮转进攻路线。
+      const [x,z,rallyX,rallyZ]=approaches[(i+level)%approaches.length];
       Object.assign(ship,{x,z,rallyX,rallyZ,yaw:Math.atan2(rallyX-x,rallyZ-z),id:i+1,entryDelay:i>2?(i-2)*18:0});
       root.position.set(x,0,z);root.rotation.y=ship.yaw;
       scene.add(root);restore(ship);enemies.push(ship);fleet.push(ship);
@@ -781,7 +790,8 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
       ctx.beginPath();ctx.arc(px(enemy.x),pz(enemy.z),2.7,0,Math.PI*2);ctx.fill();
     }
   }
-  // 调试：?prize=deckgun|machinegun|torpedo|missile 开局直接装备一件奖励武器。
+  // 调试：?level=N 直接从第 N 关开始；?prize=deckgun|machinegun|torpedo|missile 开局直接装备一件奖励武器。
+  level=battleStartLevel()-1;
   const prizeParam=new URLSearchParams(location.search).get('prize');
   if(['deckgun','machinegun','torpedo','missile'].includes(prizeParam)){
     const name={deckgun:'舰炮',machinegun:'机枪',torpedo:'鱼雷',missile:'导弹'}[prizeParam];
