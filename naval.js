@@ -3,7 +3,7 @@ import { attribute, instancedBufferAttribute, positionWorld, smoothstep, uniform
 import { surfaceNoise } from './surface-noise.js';
 import { GLTFLoader } from './vendor/examples/jsm/loaders/GLTFLoader.js';
 import { rewardDialog } from './battle-rewards.js?v=2';
-import { createBonusWeapons } from './bonus-weapons.js?v=4';
+import { createBonusWeapons } from './bonus-weapons.js?v=5-samples';
 import { cutMaterial, prepareHull, markHull, restoreHull } from './hull-damage.js?v=3';
 import { createShotTrails } from './shot-trails.js?v=3';
 import { hullOverlap, ramLosses } from './fleet-contact.js';
@@ -17,10 +17,10 @@ const ammunition=[
 ];
 // These are encounter tuning values in game units.
 const batteries=[
-  {range:350,train:18,power:1,shots:6,reload:4.15,radius:.087},
-  {range:250,train:15,power:.12,shots:3,reload:6.8,radius:.065},
-  {range:300,train:17,power:.17,shots:4,reload:7.4,radius:.076},
-  {range:350,train:17,power:.23,shots:5,reload:8.4,radius:.087}
+  {range:175,train:18,power:1,shots:6,reload:4.15,radius:.087},
+  {range:125,train:15,power:.12,shots:3,reload:6.8,radius:.065},
+  {range:150,train:17,power:.17,shots:4,reload:7.4,radius:.076},
+  {range:175,train:17,power:.23,shots:5,reload:8.4,radius:.087}
 ];
 // 战役共 8 关：先小股试探，再快艇群骚扰，最后是双桅主力与三桅舰决战。
 const waves=[[1,2],[1,1,2],[1,2,2,3],[1,2,2,3,3],[1,1,1,2,2],[2,2,2,3],[1,1,2,3,3],[2,2,3,3,3]];
@@ -262,7 +262,7 @@ function createEffects(scene,camera){
   return {emit,burst,update,clear};
 }
 
-export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,returnToPort,canSail,groundAt=()=>-Infinity,wood=null}){
+export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,hullExplosion=()=>{},impact=()=>{},waveImpact=()=>{},weapon=()=>{},returnToPort,canSail,groundAt=()=>-Infinity,wood=null}){
   assets.forEach((asset,i)=>{if(asset)dressShipAsset(asset,wood,scales[i]);});
   const panel=document.querySelector('#battle-panel'),report=document.querySelector('#battle-report');
   const ammoButtons=[...panel.querySelectorAll('[data-ammo]')];
@@ -297,7 +297,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
   const recentRams=new Map();
   let previousHUD='';
   const bonus=createBonusWeapons({scene,camera,boat,fx,launchGun:launchBonusGun,nearestEnemy,
-    sweep:bonusCollision,hit:bonusImpact,report:tell});
+    sweep:bonusCollision,hit:bonusImpact,report:tell,weapon});
   const openPrizes=rewardDialog(prize=>{
     if(outcome!=='won')return;
     pendingPrize=prize;activePrize=null;bonus.equip('');
@@ -346,7 +346,8 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     }
     fx.burst('foam',new THREE.Vector3(at.x,waveAt(at.x,at.z)+.12,at.z));
     shake=Math.min(1,shake+.45+.4*power);
-    cannonReport(camera.position.distanceTo(at),0,1.1+power);
+    hullExplosion(camera.position.distanceTo(at),1.1+power);
+    waveImpact(camera.position.distanceTo(at),.9+.7*power);
   }
   // 按三角形重心把网格分成船艏、船艉两半：断口沿着三角形的边走，是参差不齐的。
   // 两半共用原来的顶点缓冲，只各建一份索引。
@@ -760,8 +761,11 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     const direction=across.clone().multiplyScalar(Math.cos(angle)).addScaledVector(ahead,Math.sin(angle));
     const velocity=direction.clone().multiplyScalar(shotSpeed*(1+jitter()*spread*.024));
     const flight=Math.max(.16,Math.min(span,battery.range*ammunition[index].reach)/shotSpeed);
+    // 船体横摇改变炮口仰角：这一舷抬高则炮弹抛得更高更远，压低则早早扎进近处海面。
+    // roll 约 ±0.1~0.5 rad；按 tan 换算成射击平面的抬升，左右舷符号相反。
+    const rollTilt=THREE.MathUtils.clamp(from.root.rotation.z*(side?-1:1),-.55,.55);
     velocity.y=(mark.y-origin.y)/flight+shotGravity*flight*.5
-      +jitter()*spread*.55+from.root.rotation.z*(side?-1:1)*2.4;
+      +jitter()*spread*.55+shotSpeed*Math.tan(rollTilt);
     const muzzle=origin.clone().addScaledVector(direction,.27);
     const mesh=new THREE.Mesh(shotGeometry,shotMaterial);
     mesh.position.copy(muzzle);mesh.scale.setScalar(battery.radius);scene.add(mesh);
@@ -871,7 +875,7 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     const mesh=new THREE.Mesh(shotGeometry,deck?shotMaterial:tracerMaterial);
     mesh.scale.setScalar(deck?.103:.033);mesh.position.copy(muzzle);scene.add(mesh);
     const name=deck?'舰炮':'机枪';
-    if(deck)cannonReport(camera.position.distanceTo(origin),0,.8);
+    weapon(deck?'shipgun':'machinegun',deck?.82:.55,deck?.97:.94+Math.random()*.12);
     shells.push({mesh,velocity,gravity,from:player,type:{field:'hull',name,special:true},origin,amount:deck?27:3.1,
       remaining:duration+.45});
     return {direction,muzzle};
@@ -893,6 +897,9 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
   }
   function bonusImpact({target,point},kind,origin){
     const torpedo=kind==='torpedo';
+    hullExplosion(camera.position.distanceTo(point),torpedo?1.5:1.1);
+    if(torpedo||point.y<waveAt(point.x,point.z)+.5)
+      waveImpact(camera.position.distanceTo(point),torpedo?1.6:1.0);
     if(!target){
       fx.emit('fire',point,new THREE.Vector3(0,2.4,0),.8,torpedo?2.2:1.6);
       fx.emit('smoke',point,new THREE.Vector3(.44,.75,.14),2.5,1.4);
@@ -933,6 +940,8 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     if(target)damage(shell,target,mesh.position);
     else{
       fx.burst(land>sea?'wood':'foam',mesh.position);
+      // 落水炮弹带起水花声：按弹丸大小与近距给力度，远处的落点由 waveImpact 自行衰减/丢弃。
+      if(land<=sea)waveImpact(camera.position.distanceTo(mesh.position),.85+Math.min(.5,shell.mesh.scale.x*3));
       counters[from===player?'misses':'enemyMisses']++;
       if(from!==player&&land<=sea&&Math.hypot(mesh.position.x-player.x,mesh.position.z-player.z)<14)counters.nearMisses++;
     }
@@ -946,6 +955,10 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
     if(amount>=5)fx.burst('wood',end);
     else fx.emit('spark',end,new THREE.Vector3(.14,1.6,.12),.16,.13);
     if(!type.ram){
+      // 炮弹命中船体：船体爆炸声（按命中点距离衰减、威力调音量）。
+      // 鱼雷/导弹(special)由 bonusImpact 负责播放，此处跳过以免双响。
+      if(type.field==='hull'&&!type.special)
+        hullExplosion(camera.position.distanceTo(end),.45+amount/34);
       if(from===player){
         counters.hits++;
         tell(type.field==='rig'?'链弹命中 · 帆装受损':type.field==='crew'?'甲板被压制 · 敌舰装填减慢':type.name+'命中 · 舰体受损');
@@ -962,7 +975,8 @@ export function createBattle(scene,camera,boat,assets,canvas,{cannonReport,retur
           }
           fx.emit('smoke',end,new THREE.Vector3(.35,1.5,.2),1.7,.95);
           fx.emit('smoke',end,new THREE.Vector3(-.3,1.9,-.25),1.5,.7);
-          cannonReport(7,0,.42);
+          // 船体命中已在上面播了 hullExplosion；链弹/霰弹等非船体命中用轻一些的 impact。
+          if(type.field!=='hull')impact(.42);
           tell(!target.hull?'我舰中弹 · 舰体告急':'我舰中弹 · '+(type.field==='rig'?'帆装受损':type.field==='crew'?'甲板被压制':'舰体受损'));
         }
       }

@@ -11,14 +11,14 @@ import { loadSurface } from './materials.js';
 import { createWhitecaps } from './whitecaps.js';
 import { breakerSurfaceLayer, createHeroWave } from './hero-wave.js';
 import { createWake } from './wake.js';
-import { createBowWater } from './bow.js?v=3';
+import { createBowWater } from './bow.js?v=4-richwave';
 import { createCoastalSpray,createRainRipples } from './surf.js?v=53-shrubs';
 import { createSeaLife, waterLifeLayer } from './life.js';
-import { createMarineAudio } from './audio.js?v=14-cannon';
+import { createMarineAudio } from './audio.js?v=17-ui';
 import { contactsOuterIsland, createOuterDepth, createOuterIslands, islandLanternSite, islandOutline, outerElevationAt, outerIslands } from './islands.js?v=56-strata';
 import { createReefSplats } from './reef-splats.js?v=54-splats';
 import { createPost } from './post.js?v=8';
-import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=50';
+import { battleSpawn, battleWeatherAt, createBattle, loadBattleFleet } from './naval.js?v=54-range';
 const $=s=>document.querySelector(s);
 const notice=$('#notice'), loading=$('#loading');
 const loadingStep=$('#loading-step'), loadingProgress=$('#loading-progress');
@@ -50,7 +50,7 @@ async function loadingStage(text,percent){
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 }
 const params=new URLSearchParams(location.search);
-const inBattle=params.has('battle'), modeLink=$('#voyage-mode');
+const inBattle=params.has('battle');
 const sailingTips=inBattle?['W / ↑ 加速，S / ↓ 减速。停稳后长按可倒船。','用鼠标或空格齐射，5 / 6 / 7 选弹。','过关后抽奖，按 X 使用奖励武器（机枪按住连射）。']:
   ['W / ↑ 加速，S / ↓ 减速或倒车。','A / D 或左右方向键转舵。','1 / 2 / 3 切换视角，R 回到码头。'];
 loadingTip.onclick=()=>{
@@ -58,17 +58,15 @@ loadingTip.onclick=()=>{
   $('#loading-hint').textContent=sailingTips[tipIndex];
   loadingTip.textContent='下一条操作';
 };
-const modeURL=new URL(location.href);
 if(inBattle){
-  modeURL.searchParams.delete('battle');
-  modeLink.textContent='环游海岛';
   document.querySelector('header p').textContent='黑帆遭遇战';
   document.body.id='battle-mode';
-  const settings=$('#battle-settings'),mapToggle=$('#map-toggle'),mapCanvas=$('#map'),viewPicker=$('#battle-views');
-  settings.hidden=mapToggle.hidden=viewPicker.hidden=false;
+  const mapToggle=$('#map-toggle'),mapCanvas=$('#map'),viewPicker=$('#battle-views');
+  mapToggle.hidden=viewPicker.hidden=false;
   document.querySelector('[data-view="1"]').textContent='2 斜俯视';
+  // 视角按钮与设置选项（首页/航线、天气、声音）统一放到同一行工具条。
   viewPicker.append(...document.querySelectorAll('[data-view]'));
-  settings.append($('#views'));
+  viewPicker.append(...$('#views').children);
   mapCanvas.hidden=true;
   mapToggle.addEventListener('click',()=>{
     mapCanvas.hidden=!mapCanvas.hidden;
@@ -76,8 +74,7 @@ if(inBattle){
     mapToggle.textContent=mapCanvas.hidden?'地图':'收起地图';
     mapToggle.blur();
   });
-}else modeURL.searchParams.set('battle','1');
-modeLink.href=modeURL.href;
+}
 const sunrisePreview=params.has('sunrise');
 const numericParam=(key,fallback)=>{const value=Number(params.get(key));return params.has(key)&&Number.isFinite(value)?value:fallback;};
 // Debug start time: ?t=<cycle seconds> or ?hour=<displayed hour>. Either one overrides ?sunrise.
@@ -186,7 +183,8 @@ async function start(){
   const {cullPlants,beacon,lamp,shoreTime,stormWet,beamWet,beamPhase,terrainHeight,elevationAt,updateSunShadow}=createCoast(scene,rock,wood,environment,rockHeight,coastalRelief,cliffRelief,cliffPhoto,grassPhoto,sky);
   await loadingStage('正在构建海面与离岸岛屿',23);
   const outerDepth=createOuterDepth();
-  const ocean=createOcean(terrainHeight,sky,outerDepth,inBattle);
+  // 两种模式都启用同一套浪花技法；sailing 只决定护卫舰与机动艇各自的船体尺度。
+  const ocean=createOcean(terrainHeight,sky,outerDepth,inBattle,true);
   const updateIslands=createOuterIslands(scene,rock,sky);
   const islandLanterns=outerIslands.map(islandLanternSite);
   const reefAngle=4.08, mainReef=coastShape(reefAngle)*1.014;
@@ -207,7 +205,7 @@ async function start(){
   const whitecaps=createWhitecaps(scene);
   ocean.bottom.layers.set(waterLifeLayer);
   scene.add(ocean.bottom,ocean.mirror,ocean.mesh);
-  const coastalSpray=createCoastalSpray(scene,elevationAt), rainRipples=createRainRipples(scene), bowWater=createBowWater(scene,ocean.hullWash,inBattle), wake=createWake(scene);
+  const coastalSpray=createCoastalSpray(scene,elevationAt), rainRipples=createRainRipples(scene), bowWater=createBowWater(scene,ocean.hullWash,inBattle,true), wake=createWake(scene);
   const seaLife=createSeaLife(scene);
   const sound=createMarineAudio($('#sound'));
   const introCamera=sunrisePreview?new THREE.Vector3(-4,6.3,13):new THREE.Vector3(-5,9,40);
@@ -244,7 +242,8 @@ async function start(){
   // 主岛与外围四岛合并后的地形高度（海上是负的深水值）。
   const terrainAt=(x,z)=>Math.max(Math.abs(x)<108&&z>-123&&z<42?elevationAt(x,z):-Infinity,outerElevationAt(x,z));
   const battle=inBattle?createBattle(scene,camera,boat,boatAsset,renderer.domElement,{
-    cannonReport:sound.cannonReport,returnToPort,wood,
+    cannonReport:sound.cannonReport,hullExplosion:sound.hullExplosion,impact:sound.impact,waveImpact:sound.waveImpact,weapon:sound.weapon,
+    returnToPort,wood,
     canSail:(x,z)=>elevationAt(x,z)<-1.1&&!contactsOuterIsland(x,z),
     // 主岛和外围岛的地形高度都算进去：炮弹会在岛上炸开，特写镜头也不会钻进山体。
     groundAt:(x,z)=>terrainAt(x,z)

@@ -5,7 +5,7 @@ const cooldowns={deckgun:.94,torpedo:7.5,missile:3.5};
 const machineCadence=.070;
 const frameUp=new THREE.Vector3(0,1,0);
 
-export function createBonusWeapons({scene,camera,boat,fx,launchGun,nearestEnemy,sweep,hit,report}){
+export function createBonusWeapons({scene,camera,boat,fx,launchGun,nearestEnemy,sweep,hit,report,weapon=()=>{}}){
   const moving=[],mounts=[],lingeringSmoke=[];
   const metal=new THREE.MeshStandardMaterial({color:'#35474c',metalness:.52,roughness:.48});
   const bands=new THREE.MeshStandardMaterial({color:'#bda56e',metalness:.65,roughness:.36});
@@ -103,6 +103,7 @@ export function createBonusWeapons({scene,camera,boat,fx,launchGun,nearestEnemy,
         }
       }
     }else if(id==='torpedo'){
+      weapon('torpedo',.9);
       for(const x of [-1.24,1.24]){
         const position=boat.localToWorld(new THREE.Vector3(x,-.43,7.5));
         const mesh=part(scene,rocketShape,metal,position.x,position.y,position.z);
@@ -112,6 +113,7 @@ export function createBonusWeapons({scene,camera,boat,fx,launchGun,nearestEnemy,
     }else{
       const target=nearestEnemy(boat.position);
       if(!target){report('附近没有可锁定的敌舰');return false;}
+      weapon('missile',.9);
       const position=boat.localToWorld(new THREE.Vector3(1.33,2.65,count%2?-.9:.18));
       const mesh=part(scene,rocketShape,hull,position.x,position.y,position.z);
       mesh.name='Vertical launch missile';

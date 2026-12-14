@@ -75,7 +75,8 @@ export function seabedColor(sand,time,wet){
     .add(color('#e2d4a2').mul(bands.mul(inBay).mul(float(1).sub(wet)).mul(.18)));
 }
 
-export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,moon,solarClear},outerDepth,sailing=false) {
+// sailing 只决定船体位移/阴影尺度；rich 单独启用 sqrt 扇形、长尾洗流与高频气泡泡沫技法。
+export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,moon,solarClear},outerDepth,sailing=false,rich=false) {
   const outerBounds=uniform(outerDepth.bounds);
   const clock = uniform(0), flash = uniform(0), weather=uniform(0), amplitudeScale=uniform(.43), wet=uniform(0);
   const hull=uniform(new THREE.Vector4());
@@ -130,11 +131,14 @@ export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,mo
   const ahead=underHull.dot(hull.zw);
   const across=underHull.dot(vec2(hull.w,hull.z.negate()));
   // The frigate flares quickly at the bow, then carries its beam aft.
-  const fan=sailing?float(1).sub(smoothstep(-1,9.8,ahead)).sqrt():float(1).sub(smoothstep(-4.1,3.7,ahead));
-  const ridge=mix(sailing?.58:.19,sailing?3.02:2.58,fan).add(hullWash.x.mul(.22).mul(fan));
+  const fan=sailing?float(1).sub(smoothstep(-1,9.8,ahead)).sqrt()
+    :rich?float(1).sub(smoothstep(-.4,3.8,ahead)).sqrt():float(1).sub(smoothstep(-4.1,3.7,ahead));
+  const ridge=mix(sailing?.58:rich?.26:.19,sailing?3.02:rich?2.8:2.58,fan).add(hullWash.x.mul(.22).mul(fan));
   const widthWash=mix(.72,1.46,fan);
   const crossWash=across.abs().sub(ridge).div(widthWash);
-  const envelopeWash=sailing?smoothstep(-9,-1,ahead).mul(float(1).sub(smoothstep(8,10,ahead))):smoothstep(-4.5,-1.4,ahead).mul(float(1).sub(smoothstep(2.84,4.35,ahead)));
+  const envelopeWash=sailing?smoothstep(-9,-1,ahead).mul(float(1).sub(smoothstep(8,10,ahead)))
+    :rich?smoothstep(-6,-1.4,ahead).mul(float(1).sub(smoothstep(3.6,5,ahead)))
+    :smoothstep(-4.5,-1.4,ahead).mul(float(1).sub(smoothstep(2.84,4.35,ahead)));
   const crestEnergy=mix(hullWash.z,hullWash.w,smoothstep(-.36,.36,across));
   const strengthWash=hullWash.x.mul(.23).add(hullWash.y.mul(.44)).add(crestEnergy.mul(.31));
   const push=exp(crossWash.pow(2).negate()).mul(envelopeWash);
@@ -316,11 +320,11 @@ export function createOcean({map,bounds},{radiance:skyRadiance,sun,dusk,night,mo
     const result=float(0).toVar();
     If(boatRise.greaterThan(.001).and(hullWash.x.greaterThan(.001)),()=>{
       const churn=mx_noise_float(vec3(boatAhead.mul(4.45).add(clock.mul(5.6)),boatCross.mul(3.8).add(swellNoise.mul(.9)),3.21));
-      const bubbles=sailing?mx_noise_float(vec3(p.x.mul(18).add(holes),p.y.mul(21).add(chop),clock.mul(.8))):float(0);
+      const bubbles=(sailing||rich)?mx_noise_float(vec3(p.x.mul(18).add(holes),p.y.mul(21).add(chop),clock.mul(.8))):float(0);
       const whiteWater=smoothstep(-.20,.58,churn.add(chop.mul(.58)).add(bubbles.mul(.86)));
       result.assign(boatRise.mul(whiteWater)
         .mul(smoothstep(.029,.43,hullWash.x.mul(.49).add(hullWash.y.mul(.67))))
-        .mul(smoothstep(sailing?-7:-3.7,.24,boatAhead)).mul(sailing?.90:.72));
+        .mul(smoothstep(sailing?-7:rich?-5.2:-3.7,.24,boatAhead)).mul(rich?.90:.72));
     });
     return result;
   })();

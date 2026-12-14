@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>环游海岛</title><link rel="icon" href="data:,"><link rel="stylesheet" href="./style.css?v=58-progress">
-<script type="importmap">{"imports":{"./lighting.js":"./lighting.js?v=2-start-time","./ocean.js":"./ocean.js?v=54","three":"./vendor/build/three.webgpu.js?v=3-progress","three/webgpu":"./vendor/build/three.webgpu.js?v=3-progress","three/tsl":"./vendor/build/three.tsl.js?v=3-progress"}}</script>
+<title>环游海岛</title><link rel="icon" href="data:,"><link rel="stylesheet" href="./style.css?v=59-ui">
+<script type="importmap">{"imports":{"./lighting.js":"./lighting.js?v=2-start-time","./ocean.js":"./ocean.js?v=55-richwave","three":"./vendor/build/three.webgpu.js?v=3-progress","three/webgpu":"./vendor/build/three.webgpu.js?v=3-progress","three/tsl":"./vendor/build/three.tsl.js?v=3-progress"}}</script>
 <link rel="modulepreload" href="./vendor/build/three.webgpu.js?v=3-progress"><link rel="modulepreload" href="./vendor/build/three.core.js">
 </head><body class="starting">
 <div id="hit-flash" aria-hidden="true"></div>
@@ -16,7 +16,6 @@
 </div></div>
 <div id="notice" role="status"></div>
 <div id="battle-views" aria-label="切换视角" hidden></div>
-<details id="battle-settings" hidden><summary>设置</summary></details>
 <div id="battle-message" aria-live="polite"><div id="battle-report"></div><button id="battle-action" type="button" hidden></button></div>
 <section id="battle-panel" aria-label="海战操作" hidden>
   <div id="battle-ammo" role="group" aria-label="选择弹种"><button type="button" data-ammo="0">5 实心弹</button><button type="button" data-ammo="1">6 链弹</button><button type="button" data-ammo="2">7 霰弹</button></div>
@@ -34,12 +33,12 @@
 <button id="map-toggle" type="button" aria-expanded="false" aria-controls="map" hidden>地图</button>
 <div id="battle-reticle" aria-hidden="true" hidden></div>
 <div id="battle-lock" aria-hidden="true" hidden></div>
-<footer><div id="helm-help"><kbd>W</kbd><kbd>↑</kbd> 加速 <kbd>S</kbd><kbd>↓</kbd> 减速 / 倒车 <kbd>A</kbd><kbd>D</kbd><kbd>←</kbd><kbd>→</kbd> 转向 <kbd>R</kbd> 重开</div><div id="views"><a class="scene-link" href="./">首页</a><a id="voyage-mode" class="scene-link" href="?battle=1">海岛保卫战</a><select id="weather" aria-label="天气模式"><option value="auto">自动天气</option><option value="0">晴天</option><option value="1">细雨</option><option value="2">雷暴</option></select><button id="sound" aria-pressed="false" type="button">声音关</button><button data-view="0" aria-pressed="true">1 跟船</button><button data-view="1" aria-pressed="false">2 上帝视角</button><button data-view="2" aria-pressed="false">3 船舷</button></div></footer>
+<footer><div id="helm-help"><kbd>W</kbd><kbd>↑</kbd> 加速 <kbd>S</kbd><kbd>↓</kbd> 减速 / 倒车 <kbd>A</kbd><kbd>D</kbd><kbd>←</kbd><kbd>→</kbd> 转向 <kbd>R</kbd> 重开</div><div id="views"><a class="scene-link" href="./">首页</a><select id="weather" aria-label="天气模式"><option value="auto">自动天气</option><option value="0">晴天</option><option value="1">细雨</option><option value="2">雷暴</option></select><button id="sound" aria-pressed="true" type="button">声音开</button><button data-view="0" aria-pressed="true">1 跟船</button><button data-view="1" aria-pressed="false">2 上帝视角</button><button data-view="2" aria-pressed="false">3 船舷</button></div></footer>
 <script>
   if(new URLSearchParams(location.search).has('battle')){
     document.title='海岛保卫战';
     for(const heading of document.querySelectorAll('header h1,#loading h2'))heading.textContent=document.title;
   }
 </script>
-<script type="module" src="./main.js?v=113-splash"></script>
+<script type="module" src="./main.js?v=119-scene"></script>
 </body></html>
