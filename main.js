@@ -14,7 +14,7 @@ import { createWake } from './wake.js';
 import { createBowWater } from './bow.js?v=4-richwave';
 import { createCoastalSpray,createRainRipples } from './surf.js?v=53-shrubs';
 import { createSeaLife, waterLifeLayer } from './life.js';
-import { createMarineAudio } from './audio.js?v=17-ui';
+import { createMarineAudio } from './audio.js?v=18-retry';
 import { contactsOuterIsland, createOuterDepth, createOuterIslands, islandLanternSite, islandOutline, outerElevationAt, outerIslands } from './islands.js?v=56-strata';
 import { createReefSplats } from './reef-splats.js?v=54-splats';
 import { createPost } from './post.js?v=8';
@@ -128,18 +128,42 @@ async function start(){
   // Parallelize the network/decode work with graphics device initialization.
   const loader=new THREE.TextureLoader(), skyLoader=new HDRLoader();
   let loaded=0;
-  const [graphics,rock,wood,environment,rockHeight,coastalRelief,dayPhoto,stormPhoto,cliffRelief,cliffPhoto,grassPhoto,dayReflection,stormReflection,boatAsset]=await Promise.all([
-    createRenderer(!params.has('webgpu')||params.has('webgl')),loadSurface('ridge'),loadSurface('wood'),loadEnvironment(),
-    loader.loadAsync('./assets/ridge-height.jpg'),loader.loadAsync('./assets/napali-relief.png'),
-    skyLoader.loadAsync('./assets/sky-day.hdr'),skyLoader.loadAsync('./assets/sky-storm.hdr').catch(()=>null),
-    loader.loadAsync('./assets/cliff-contours.png'),loader.loadAsync('./assets/cliff-contours.jpg'),loader.loadAsync('./assets/hillside-grass.jpg'),
-    skyLoader.loadAsync('./assets/reflection-day.hdr'),skyLoader.loadAsync('./assets/reflection-storm.hdr'),
-    inBattle?loadBattleFleet():new GLTFLoader().loadAsync('./motorboat.glb')
-  ].map(async (task,_,tasks)=>{
-    const result=await task;
-    showLoading('正在读取场景资源 · '+(++loaded)+' / '+tasks.length,Math.round(loaded/tasks.length*16));
-    return result;
+  // 托管平台会对瞬时并发请求返回 429 限流：限制并发数，并对被拒/挂起的请求做退避重试，
+  // 否则加载界面会永远停在「正在读取场景资源」。
+  async function retryable(task,attempt=0){
+    let timer;
+    try{
+      return await Promise.race([task(),new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(new Error('资源请求超时')),30000);
+      })]);
+    }catch(error){
+      if(attempt>=4)throw error;
+      showLoading('资源请求受限，正在重试…');
+      await new Promise(resolve=>setTimeout(resolve,1000+1200*attempt));
+      return retryable(task,attempt+1);
+    }finally{
+      clearTimeout(timer);
+    }
+  }
+  const tasks=[
+    ()=>createRenderer(!params.has('webgpu')||params.has('webgl')),
+    ()=>loadSurface('ridge'),()=>loadSurface('wood'),()=>loadEnvironment(),
+    ()=>loader.loadAsync('./assets/ridge-height.jpg'),()=>loader.loadAsync('./assets/napali-relief.png'),
+    ()=>skyLoader.loadAsync('./assets/sky-day.hdr'),()=>skyLoader.loadAsync('./assets/sky-storm.hdr').catch(()=>null),
+    ()=>loader.loadAsync('./assets/cliff-contours.png'),()=>loader.loadAsync('./assets/cliff-contours.jpg'),()=>loader.loadAsync('./assets/hillside-grass.jpg'),
+    ()=>skyLoader.loadAsync('./assets/reflection-day.hdr'),()=>skyLoader.loadAsync('./assets/reflection-storm.hdr'),
+    ()=>inBattle?loadBattleFleet():new GLTFLoader().loadAsync('./motorboat.glb')
+  ];
+  const results=new Array(tasks.length);
+  let cursor=0;
+  await Promise.all(Array.from({length:5},async()=>{
+    while(cursor<tasks.length){
+      const index=cursor++;
+      results[index]=await retryable(tasks[index]);
+      showLoading('正在读取场景资源 · '+(++loaded)+' / '+tasks.length,Math.round(loaded/tasks.length*16));
+    }
   }));
+  const [graphics,rock,wood,environment,rockHeight,coastalRelief,dayPhoto,stormPhoto,cliffRelief,cliffPhoto,grassPhoto,dayReflection,stormReflection,boatAsset]=results;
   await loadingStage('正在生成天空、海岸与码头',18);
   const {renderer,singleSample}=graphics;
   renderer.shadowMap.enabled=true;

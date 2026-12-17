@@ -20,11 +20,19 @@ export function createMarineAudio(button){
   const lastPlayed=Object.create(null);
   function initSamples(){
     if(loading)return loading;
+    // 拉取单个采样；429 限流或瞬时失败时退避重试几次，最终失败才退回合成音。
+    async function fetchBuffer(file,attempt=0){
+      const response=await fetch(`./sound/${encodeURIComponent(file)}`);
+      if(!response.ok){
+        if(attempt>=2||response.status!==429&&response.status<500)throw new Error(String(response.status));
+        await new Promise(resolve=>setTimeout(resolve,600+600*attempt));
+        return fetchBuffer(file,attempt+1);
+      }
+      return context.decodeAudioData(await response.arrayBuffer());
+    }
     loading=Promise.all(Object.entries(SAMPLES).map(async([key,file])=>{
       try{
-        const response=await fetch(`./sound/${encodeURIComponent(file)}`);
-        if(!response.ok)throw new Error(String(response.status));
-        buffers[key]=await context.decodeAudioData(await response.arrayBuffer());
+        buffers[key]=await fetchBuffer(file);
       }catch(error){
         // 单个音效失败不应拖垮整个音频系统，缺的会退回合成音。
         console.warn('[Sea] 音效载入失败：'+file,error);
